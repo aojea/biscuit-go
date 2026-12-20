@@ -9,6 +9,12 @@ biscuit-go is an implementation of [Biscuit](https://github.com/eclipse-biscuit/
 - [biscuit specification](https://github.com/eclipse-biscuit/biscuit)
 - [biscuit-rust](https://github.com/eclipse-biscuit/biscuit-rust) for some more technical details.
 
+## Specification compatibility
+
+Tokens may be signed with Ed25519 or ECDSA on P-256 (`secp256r1`). `Biscuit.AuthorizerFrom`
+takes a `RootKeyProvider` (`RootKey`, `RootKeysByID`, or your own function) for either key type;
+`Biscuit.Authorizer` and `Biscuit.AuthorizerFor` keep working with Ed25519 keys.
+
 ## Usage
 
 #### Create a biscuit
@@ -83,7 +89,7 @@ if err != nil {
     panic(fmt.Errorf("failed to deserialize token: %v", err))
 }
 
-authorizer, err := b.Authorizer(publicRoot)
+authorizer, err := b.AuthorizerFrom(biscuit.RootKey(publicRoot))
 if err != nil {
     panic(fmt.Errorf("failed to verify token and create authorizer: %v", err))
 }

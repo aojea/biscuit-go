@@ -4,6 +4,7 @@
 package biscuit
 
 import (
+	"crypto"
 	"crypto/ed25519"
 	"errors"
 	"io"
@@ -11,8 +12,6 @@ import (
 
 	"github.com/eclipse-biscuit/biscuit-go/v2/datalog"
 	"github.com/eclipse-biscuit/biscuit-go/v2/pb"
-
-	//"github.com/eclipse-biscuit/biscuit-go/sig"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -32,7 +31,7 @@ type Builder interface {
 
 type builderOptions struct {
 	rng       io.Reader
-	rootKey   ed25519.PrivateKey
+	rootKey   crypto.Signer
 	rootKeyID *uint32
 
 	symbolsStart int
@@ -61,7 +60,18 @@ func WithSymbols(symbols *datalog.SymbolTable) builderOption {
 	return symbolsOption{symbols}
 }
 
+// NewBuilder creates a [Builder] that signs the authority block with an Ed25519
+// root private key. For ECDSA secp256r1 keys or opaque [crypto.Signer]
+// implementations (such as KMS or HSM signers), use [NewBuilderWithSigner].
 func NewBuilder(root ed25519.PrivateKey, opts ...builderOption) Builder {
+	return NewBuilderWithSigner(root, opts...)
+}
+
+// NewBuilderWithSigner creates a [Builder] that signs the authority block with
+// root. Supported signers are ed25519.PrivateKey, *ecdsa.PrivateKey on
+// elliptic.P256(), and any opaque [crypto.Signer] or [crypto.MessageSigner]
+// whose Public() key is Ed25519 or P-256.
+func NewBuilderWithSigner(root crypto.Signer, opts ...builderOption) Builder {
 	b := &builderOptions{
 		rootKey:      root,
 		symbols:      defaultSymbolTable.Clone(),
@@ -171,11 +181,8 @@ func (u *Unmarshaler) Unmarshal(serialized []byte) (*Biscuit, error) {
 		return nil, err
 	}
 
-	if len(container.Authority.NextKey.Key) != 32 {
-		return nil, ErrInvalidKeySize
-	}
-	if len(container.Authority.Signature) != 64 {
-		return nil, ErrInvalidSignatureSize
+	if err := checkSignedBlockFormat(container.Authority, nil); err != nil {
+		return nil, err
 	}
 
 	pbAuthority := new(pb.Block)
@@ -190,13 +197,11 @@ func (u *Unmarshaler) Unmarshal(serialized []byte) (*Biscuit, error) {
 
 	symbols.Extend(authority.symbols)
 
+	signedBy := container.Authority.GetNextKey()
 	blocks := make([]*Block, len(container.Blocks))
 	for i, sb := range container.Blocks {
-		if len(sb.NextKey.Key) != 32 {
-			return nil, ErrInvalidKeySize
-		}
-		if len(sb.Signature) != 64 {
-			return nil, ErrInvalidSignatureSize
+		if err := checkSignedBlockFormat(sb, signedBy); err != nil {
+			return nil, err
 		}
 
 		pbBlock := new(pb.Block)
@@ -210,9 +215,10 @@ func (u *Unmarshaler) Unmarshal(serialized []byte) (*Biscuit, error) {
 		}
 		blocks[i] = block
 		symbols.Extend(blocks[i].symbols)
+		signedBy = sb.GetNextKey()
 	}
 
-	if err := checkProofFormat(container.Proof); err != nil {
+	if err := checkProofFormat(container.Proof, signedBy); err != nil {
 		return nil, err
 	}
 
@@ -222,23 +228,6 @@ func (u *Unmarshaler) Unmarshal(serialized []byte) (*Biscuit, error) {
 		blocks:    blocks,
 		container: container,
 	}, nil
-}
-
-func checkProofFormat(proof *pb.Proof) error {
-	switch p := proof.GetContent().(type) {
-	case *pb.Proof_NextSecret:
-		if len(p.NextSecret) != ed25519.SeedSize {
-			return ErrInvalidKeySize
-		}
-		return nil
-	case *pb.Proof_FinalSignature:
-		if len(p.FinalSignature) != ed25519.SignatureSize {
-			return ErrInvalidSignatureSize
-		}
-		return nil
-	default:
-		return errors.New("biscuit: cannot find proof")
-	}
 }
 
 type BlockBuilder interface {
