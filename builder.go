@@ -16,6 +16,10 @@ import (
 )
 
 var (
+	// ErrDuplicateFact is no longer returned: a block can have the same
+	// fact more than once, as in biscuit-rust.
+	//
+	// Deprecated: the builders do not return this error.
 	ErrDuplicateFact     = errors.New("biscuit: fact already exists")
 	ErrInvalidBlockIndex = errors.New("biscuit: invalid block index")
 )
@@ -25,6 +29,9 @@ type Builder interface {
 	AddAuthorityFact(fact Fact) error
 	AddAuthorityRule(rule Rule) error
 	AddAuthorityCheck(check Check) error
+	// AddAuthorityScope sets the default scope of the authority block's
+	// rules and checks; see Scope.
+	AddAuthorityScope(scope Scope)
 	SetContext(string)
 	Build() (*Biscuit, error)
 }
@@ -39,6 +46,7 @@ type builderOptions struct {
 	facts        *datalog.FactSet
 	rules        []datalog.Rule
 	checks       []datalog.Check
+	scopes       []datalog.Scope
 	context      string
 }
 
@@ -104,20 +112,24 @@ func (b *builderOptions) AddBlock(block ParsedBlock) error {
 			return err
 		}
 	}
+	for _, s := range block.Scopes {
+		b.AddAuthorityScope(s)
+	}
 
 	return nil
 }
 
 func (b *builderOptions) AddAuthorityFact(fact Fact) error {
 	dlFact := fact.convert(b.symbols)
-	if !b.facts.Insert(dlFact) {
-		return ErrDuplicateFact
-	}
+	*b.facts = append(*b.facts, dlFact)
 
 	return nil
 }
 
 func (b *builderOptions) AddAuthorityRule(rule Rule) error {
+	if err := rule.validate(); err != nil {
+		return err
+	}
 	dlRule := rule.convert(b.symbols)
 	b.rules = append(b.rules, dlRule)
 	return nil
@@ -126,6 +138,10 @@ func (b *builderOptions) AddAuthorityRule(rule Rule) error {
 func (b *builderOptions) AddAuthorityCheck(check Check) error {
 	b.checks = append(b.checks, check.convert(b.symbols))
 	return nil
+}
+
+func (b *builderOptions) AddAuthorityScope(scope Scope) {
+	b.scopes = append(b.scopes, scope)
 }
 
 func (b *builderOptions) SetContext(context string) {
@@ -147,16 +163,19 @@ func (b *builderOptions) Build() (*Biscuit, error) {
 	facts := slices.Clone(*b.facts)
 	rules := slices.Clone(b.rules)
 	checks := slices.Clone(b.checks)
+	scopes := slices.Clone(b.scopes)
 	return newBiscuit(
 		b.rootKey,
 		symbols,
 		&Block{
-			symbols: symbols.SplitOff(b.symbolsStart),
-			facts:   &facts,
-			rules:   rules,
-			checks:  checks,
-			context: b.context,
-			version: MaxSchemaVersion,
+			symbols:    symbols.SplitOff(b.symbolsStart),
+			facts:      &facts,
+			rules:      rules,
+			checks:     checks,
+			scopes:     scopes,
+			publicKeys: scopeKeys(scopes, rules, checks),
+			context:    b.context,
+			version:    schemaVersion(facts, scopes, rules, checks),
 		},
 		opts...)
 }
@@ -190,12 +209,23 @@ func (u *Unmarshaler) Unmarshal(serialized []byte) (*Biscuit, error) {
 		return nil, err
 	}
 
-	authority, err := protoBlockToTokenBlock(pbAuthority)
+	var publicKeys publicKeyTable
+	authority, err := protoBlockToTokenBlock(pbAuthority, publicKeys)
 	if err != nil {
 		return nil, err
 	}
 
-	symbols.Extend(authority.symbols)
+	if err := authority.checkNewSymbols(symbols); err != nil {
+		return nil, err
+	}
+	appendSymbols(symbols, authority.symbols)
+	if err := authority.checkSymbols(symbols); err != nil {
+		return nil, err
+	}
+	publicKeys, err = publicKeys.extend(authority.publicKeys...)
+	if err != nil {
+		return nil, err
+	}
 
 	signedBy := container.Authority.GetNextKey()
 	blocks := make([]*Block, len(container.Blocks))
@@ -209,12 +239,25 @@ func (u *Unmarshaler) Unmarshal(serialized []byte) (*Biscuit, error) {
 			return nil, err
 		}
 
-		block, err := protoBlockToTokenBlock(pbBlock)
+		if sb.ExternalSignature != nil {
+			return nil, errors.New("biscuit: third-party blocks are not supported")
+		}
+		block, err := protoBlockToTokenBlock(pbBlock, publicKeys)
 		if err != nil {
 			return nil, err
 		}
 		blocks[i] = block
-		symbols.Extend(blocks[i].symbols)
+		publicKeys, err = publicKeys.extend(block.publicKeys...)
+		if err != nil {
+			return nil, err
+		}
+		if err := block.checkNewSymbols(symbols); err != nil {
+			return nil, err
+		}
+		appendSymbols(symbols, block.symbols)
+		if err := block.checkSymbols(symbols); err != nil {
+			return nil, err
+		}
 		signedBy = sb.GetNextKey()
 	}
 
@@ -223,10 +266,11 @@ func (u *Unmarshaler) Unmarshal(serialized []byte) (*Biscuit, error) {
 	}
 
 	return &Biscuit{
-		authority: authority,
-		symbols:   symbols,
-		blocks:    blocks,
-		container: container,
+		authority:  authority,
+		symbols:    symbols,
+		publicKeys: publicKeys,
+		blocks:     blocks,
+		container:  container,
 	}, nil
 }
 
@@ -235,6 +279,9 @@ type BlockBuilder interface {
 	AddFact(fact Fact) error
 	AddRule(rule Rule) error
 	AddCheck(check Check) error
+	// AddScope sets the default scope of the block's rules and checks; see
+	// Scope.
+	AddScope(scope Scope)
 	SetContext(string)
 	Build() *Block
 }
@@ -245,15 +292,23 @@ type blockBuilder struct {
 	facts        *datalog.FactSet
 	rules        []datalog.Rule
 	checks       []datalog.Check
+	scopes       []datalog.Scope
 	context      string
+	// publicKeys is the key table of the token the block is appended to.
+	publicKeys publicKeyTable
 }
 
 var _ BlockBuilder = (*blockBuilder)(nil)
 
 func NewBlockBuilder(baseSymbols *datalog.SymbolTable) BlockBuilder {
+	return newBlockBuilder(baseSymbols, nil)
+}
+
+func newBlockBuilder(baseSymbols *datalog.SymbolTable, publicKeys publicKeyTable) BlockBuilder {
 	return &blockBuilder{
 		symbolsStart: baseSymbols.Len(),
 		symbols:      baseSymbols.Clone(),
+		publicKeys:   publicKeys,
 		facts:        new(datalog.FactSet),
 	}
 }
@@ -277,20 +332,24 @@ func (b *blockBuilder) AddBlock(block ParsedBlock) error {
 			return err
 		}
 	}
+	for _, s := range block.Scopes {
+		b.AddScope(s)
+	}
 
 	return nil
 }
 
 func (b *blockBuilder) AddFact(fact Fact) error {
 	dlFact := fact.convert(b.symbols)
-	if !b.facts.Insert(dlFact) {
-		return ErrDuplicateFact
-	}
+	*b.facts = append(*b.facts, dlFact)
 
 	return nil
 }
 
 func (b *blockBuilder) AddRule(rule Rule) error {
+	if err := rule.validate(); err != nil {
+		return err
+	}
 	dlRule := rule.convert(b.symbols)
 	b.rules = append(b.rules, dlRule)
 
@@ -302,6 +361,10 @@ func (b *blockBuilder) AddCheck(check Check) error {
 	b.checks = append(b.checks, dlCheck)
 
 	return nil
+}
+
+func (b *blockBuilder) AddScope(scope Scope) {
+	b.scopes = append(b.scopes, scope)
 }
 
 func (b *blockBuilder) SetContext(context string) {
@@ -322,12 +385,22 @@ func (b *blockBuilder) Build() *Block {
 	checks := make([]datalog.Check, len(b.checks))
 	copy(checks, b.checks)
 
+	// Only the keys the token does not have yet are carried by the block.
+	var publicKeys []datalog.PublicKey
+	for _, k := range scopeKeys(b.scopes, rules, checks) {
+		if _, known := b.publicKeys.index(k); !known {
+			publicKeys = append(publicKeys, k)
+		}
+	}
+
 	return &Block{
-		symbols: symbols,
-		facts:   &facts,
-		rules:   rules,
-		checks:  checks,
-		context: b.context,
-		version: MaxSchemaVersion,
+		symbols:    symbols,
+		facts:      &facts,
+		rules:      rules,
+		checks:     checks,
+		scopes:     slices.Clone(b.scopes),
+		publicKeys: publicKeys,
+		context:    b.context,
+		version:    schemaVersion(facts, b.scopes, rules, checks),
 	}
 }

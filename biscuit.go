@@ -25,18 +25,25 @@ type Biscuit struct {
 	blocks    []*Block
 	symbols   *datalog.SymbolTable
 	container *pb.Biscuit
+	// publicKeys is the key table of the token: the keys the scopes of its
+	// blocks refer to, in order of introduction.
+	publicKeys publicKeyTable
 }
 
 var (
 	// ErrSymbolTableOverlap is returned when multiple blocks declare the same symbols
 	ErrSymbolTableOverlap = errors.New("biscuit: symbol table overlap")
+	// ErrPublicKeyTableOverlap is returned when a block declares a scope public
+	// key that the token already has in its key table.
+	ErrPublicKeyTableOverlap = errors.New("biscuit: public key table overlap")
 	// ErrInvalidAuthorityIndex occurs when an authority block index is not 0
 	ErrInvalidAuthorityIndex = errors.New("biscuit: invalid authority index")
 	// ErrInvalidAuthorityFact occurs when an authority fact is an ambient fact
 	ErrInvalidAuthorityFact = errors.New("biscuit: invalid authority fact")
 	// ErrInvalidBlockFact occurs when a block fact provides an authority or ambient fact
 	ErrInvalidBlockFact = errors.New("biscuit: invalid block fact")
-	// ErrInvalidBlockRule occurs when a block rule generate an authority or ambient fact
+	// ErrInvalidBlockRule occurs when the head of a rule, of a block or of
+	// the authorizer, has a variable that no predicate of its body binds.
 	ErrInvalidBlockRule = errors.New("biscuit: invalid block rule")
 	// ErrEmptyKeys is returned when verifying a biscuit having no keys
 	ErrEmptyKeys = errors.New("biscuit: empty keys")
@@ -139,8 +146,12 @@ func newBiscuit(root crypto.Signer, baseSymbols *datalog.SymbolTable, authority 
 	}
 
 	symbols.Extend(authority.symbols)
+	publicKeys, err := publicKeyTable(nil).extend(authority.publicKeys...)
+	if err != nil {
+		return nil, err
+	}
 
-	protoAuthority, err := tokenBlockToProtoBlock(authority)
+	protoAuthority, err := tokenBlockToProtoBlock(authority, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -167,9 +178,10 @@ func newBiscuit(root crypto.Signer, baseSymbols *datalog.SymbolTable, authority 
 	}
 
 	return &Biscuit{
-		authority: authority,
-		symbols:   symbols,
-		container: container,
+		authority:  authority,
+		symbols:    symbols,
+		publicKeys: publicKeys,
+		container:  container,
 	}, nil
 }
 
@@ -182,7 +194,7 @@ func New(rng io.Reader, root ed25519.PrivateKey, baseSymbols *datalog.SymbolTabl
 }
 
 func (b *Biscuit) CreateBlock() BlockBuilder {
-	return NewBlockBuilder(b.symbols.Clone())
+	return newBlockBuilder(b.symbols.Clone(), b.publicKeys)
 }
 
 func (b *Biscuit) lastSignedBlock() *pb.SignedBlock {
@@ -234,9 +246,13 @@ func (b *Biscuit) Append(rng io.Reader, block *Block) (*Biscuit, error) {
 
 	symbols := b.symbols.Clone()
 	symbols.Extend(block.symbols)
+	publicKeys, err := b.publicKeys.extend(block.publicKeys...)
+	if err != nil {
+		return nil, err
+	}
 
 	// serialize and sign the new block
-	protoBlock, err := tokenBlockToProtoBlock(block)
+	protoBlock, err := tokenBlockToProtoBlock(block, b.publicKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -271,10 +287,11 @@ func (b *Biscuit) Append(rng io.Reader, block *Block) (*Biscuit, error) {
 	container.Blocks = append(container.Blocks, signedBlock)
 
 	return &Biscuit{
-		authority: authority,
-		blocks:    blocks,
-		symbols:   symbols,
-		container: container,
+		authority:  authority,
+		blocks:     blocks,
+		symbols:    symbols,
+		publicKeys: publicKeys,
+		container:  container,
 	}, nil
 }
 
@@ -317,10 +334,11 @@ func (b *Biscuit) Seal(rng io.Reader) (*Biscuit, error) {
 	symbols := b.symbols.Clone()
 
 	return &Biscuit{
-		authority: authority,
-		blocks:    blocks,
-		symbols:   symbols,
-		container: container,
+		authority:  authority,
+		blocks:     blocks,
+		symbols:    symbols,
+		publicKeys: b.publicKeys,
+		container:  container,
 	}, nil
 }
 
@@ -663,34 +681,6 @@ func (b *Biscuit) checkRootKey(root ed25519.PublicKey) error {
 
 	return nil
 }*/
-
-func (b *Biscuit) generateWorld(symbols *datalog.SymbolTable) (*datalog.World, error) {
-	world := datalog.NewWorld()
-
-	for _, fact := range *b.authority.facts {
-		world.AddFact(fact)
-	}
-
-	for _, rule := range b.authority.rules {
-		world.AddRule(rule)
-	}
-
-	for _, block := range b.blocks {
-		for _, fact := range *block.facts {
-			world.AddFact(fact)
-		}
-
-		for _, rule := range block.rules {
-			world.AddRule(rule)
-		}
-	}
-
-	if err := world.Run(symbols); err != nil {
-		return nil, err
-	}
-
-	return world, nil
-}
 
 func (b *Biscuit) RevocationIds() [][]byte {
 	result := make([][]byte, 0, len(b.blocks)+1)

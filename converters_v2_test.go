@@ -457,6 +457,41 @@ func TestExpressionConvertV2(t *testing.T) {
 				},
 			},
 		},
+		{
+			Desc: "extern functions",
+			Input: datalog.Expression{
+				datalog.Value{ID: datalog.Variable(1)},
+				datalog.UnaryOp{UnaryOpFunc: datalog.Ffi{Name: datalog.String(1024)}},
+				datalog.Value{ID: datalog.Integer(1)},
+				datalog.BinaryOp{BinaryOpFunc: datalog.FfiBinary{Name: datalog.String(1025)}},
+			},
+			Expected: &pb.Expression{
+				Ops: []*pb.Op{
+					{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Variable{Variable: 1}}}},
+					{Content: &pb.Op_Unary{Unary: &pb.OpUnary{Kind: pb.OpUnary_Ffi.Enum(), FfiName: proto.Uint64(1024)}}},
+					{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Integer{Integer: 1}}}},
+					{Content: &pb.Op_Binary{Binary: &pb.OpBinary{Kind: pb.OpBinary_Ffi.Enum(), FfiName: proto.Uint64(1025)}}},
+				},
+			},
+		},
+		{
+			Desc: "try_or",
+			Input: datalog.Expression{
+				datalog.Closure{Params: []datalog.Variable{}, Body: datalog.Expression{datalog.Value{ID: datalog.Variable(1)}, datalog.UnaryOp{UnaryOpFunc: datalog.Length{}}}},
+				datalog.Value{ID: datalog.Integer(0)},
+				datalog.BinaryOp{BinaryOpFunc: datalog.TryOr{}},
+			},
+			Expected: &pb.Expression{
+				Ops: []*pb.Op{
+					{Content: &pb.Op_Closure{Closure: &pb.OpClosure{Params: []uint32{}, Ops: []*pb.Op{
+						{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Variable{Variable: 1}}}},
+						{Content: &pb.Op_Unary{Unary: &pb.OpUnary{Kind: pb.OpUnary_Length.Enum()}}},
+					}}}},
+					{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Integer{Integer: 0}}}},
+					{Content: &pb.Op_Binary{Binary: &pb.OpBinary{Kind: pb.OpBinary_TryOr.Enum()}}},
+				},
+			},
+		},
 	}
 
 	for _, testCase := range testCases {
@@ -542,10 +577,10 @@ func TestRuleConvertV2(t *testing.T) {
 		},
 	}
 
-	pbRule, err := tokenRuleToProtoRuleV2(*in)
+	pbRule, err := tokenRuleToProtoRuleV2(*in, nil)
 	require.NoError(t, err)
 	require.Equal(t, expectedPbRule, pbRule)
-	out, err := protoRuleToTokenRuleV2(pbRule)
+	out, err := protoRuleToTokenRuleV2(pbRule, nil)
 	require.NoError(t, err)
 	require.Equal(t, in, out)
 }
@@ -606,10 +641,6 @@ func TestConvertInvalTermsets(t *testing.T) {
 		in   datalog.Set
 	}{
 		{
-			desc: "empty set",
-			in:   datalog.Set{},
-		},
-		{
 			desc: "mixed element types",
 			in: datalog.Set{
 				syms.Insert("abc"),
@@ -638,12 +669,6 @@ func TestConvertInvalTermsets(t *testing.T) {
 		desc string
 		in   *pb.Term
 	}{
-		{
-			desc: "empty set",
-			in: &pb.Term{Content: &pb.Term_Set{Set: &pb.TermSet{
-				Set: []*pb.Term{},
-			}}},
-		},
 		{
 			desc: "mixed element types",
 			in: &pb.Term{Content: &pb.Term_Set{Set: &pb.TermSet{
@@ -686,6 +711,29 @@ func TestConvertInvalTermsets(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+// The spec allows the empty set, written {,}.
+func TestConvertEmptySetV2(t *testing.T) {
+	protoSet, err := tokenIDToProtoIDV2(datalog.Set{})
+	require.NoError(t, err)
+	require.Empty(t, protoSet.GetSet().GetSet())
+
+	tokenSet, err := protoIDToTokenIDV2(protoSet)
+	require.NoError(t, err)
+	require.Equal(t, datalog.Set{}, *tokenSet)
+}
+
+// A token can have the elements of a set in any order, and an element more
+// than once. As biscuit-rust does, the set that is read has each element
+// once, in order: .length() and the print do not depend on the token.
+func TestConvertSetIsCanonicalV2(t *testing.T) {
+	integer := func(i int64) *pb.Term { return &pb.Term{Content: &pb.Term_Integer{Integer: i}} }
+	protoSet := &pb.Term{Content: &pb.Term_Set{Set: &pb.TermSet{Set: []*pb.Term{integer(10), integer(9), integer(10), integer(-1)}}}}
+
+	tokenSet, err := protoIDToTokenIDV2(protoSet)
+	require.NoError(t, err)
+	require.Equal(t, datalog.Set{datalog.Integer(-1), datalog.Integer(9), datalog.Integer(10)}, *tokenSet)
 }
 
 func TestBlockConvertV2(t *testing.T) {
@@ -748,17 +796,17 @@ func TestBlockConvertV2(t *testing.T) {
 		Version: proto.Uint32(version),
 	}
 
-	pbBlock, err := tokenBlockToProtoBlock(in)
+	pbBlock, err := tokenBlockToProtoBlock(in, nil)
 	require.NoError(t, err)
 	require.Equal(t, expectedPbBlock, pbBlock)
 
-	out, err := protoBlockToTokenBlock(pbBlock)
+	out, err := protoBlockToTokenBlock(pbBlock, nil)
 	require.NoError(t, err)
 	require.Equal(t, in, out)
 
 	version = uint32(MaxSchemaVersion + 1)
 	pbBlock.Version = proto.Uint32(version)
-	_, err = protoBlockToTokenBlock(pbBlock)
+	_, err = protoBlockToTokenBlock(pbBlock, nil)
 	require.Error(t, err)
 }
 
@@ -784,6 +832,11 @@ func TestUnmarshalRejectsMissingRequiredFields(t *testing.T) {
 	value := &pb.Op{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Bool{Bool: true}}}}
 	unary := &pb.Op{Content: &pb.Op_Unary{Unary: &pb.OpUnary{}}}
 	binary := &pb.Op{Content: &pb.Op_Binary{Binary: &pb.OpBinary{}}}
+	integer := &pb.Term{Content: &pb.Term_Integer{Integer: 1}}
+	key := &pb.MapKey{Content: &pb.MapKey_Integer{Integer: 1}}
+	mapOf := func(entries ...*pb.MapEntry) *pb.Term {
+		return &pb.Term{Content: &pb.Term_Map{Map: &pb.Map{Entries: entries}}}
+	}
 
 	for name, block := range map[string]*pb.Block{
 		"unary operation without a kind":  expression(value, unary),
@@ -791,6 +844,13 @@ func TestUnmarshalRejectsMissingRequiredFields(t *testing.T) {
 		"operation without content":       expression(value, &pb.Op{}),
 		"value without content":           expression(&pb.Op{Content: &pb.Op_Value{Value: &pb.Term{}}}),
 		"set element without content":     fact(&pb.Term{Content: &pb.Term_Set{Set: &pb.TermSet{Set: []*pb.Term{{}}}}}),
+		"array element without content":   fact(&pb.Term{Content: &pb.Term_Array{Array: &pb.Array{Array: []*pb.Term{{}}}}}),
+		"map entry without a value":       fact(mapOf(&pb.MapEntry{Key: key})),
+		"map entry without a key":         fact(mapOf(&pb.MapEntry{Value: integer})),
+		"map key without content":         fact(mapOf(&pb.MapEntry{Key: &pb.MapKey{}, Value: integer})),
+		"operation without a kind in a closure": expression(value, &pb.Op{Content: &pb.Op_Closure{
+			Closure: &pb.OpClosure{Ops: []*pb.Op{value, unary}},
+		}}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			options := proto.MarshalOptions{AllowPartial: true}
@@ -820,10 +880,10 @@ func TestUnmarshalRejectsMissingRequiredFields(t *testing.T) {
 // A string that is not valid UTF-8 is refused in blocks and saved policies,
 // matching biscuit-rust.
 func TestBlockConvertRefusesInvalidUTF8(t *testing.T) {
-	if _, err := protoBlockToTokenBlock(&pb.Block{Version: proto.Uint32(3), Symbols: []string{"abc", "a\xff"}}); err == nil || !strings.Contains(err.Error(), "a symbol is not valid UTF-8") {
+	if _, err := protoBlockToTokenBlock(&pb.Block{Version: proto.Uint32(3), Symbols: []string{"abc", "a\xff"}}, nil); err == nil || !strings.Contains(err.Error(), "a symbol is not valid UTF-8") {
 		t.Fatalf("protoBlockToTokenBlock(bad symbol) = %v, want invalid UTF-8 symbol error", err)
 	}
-	if _, err := protoBlockToTokenBlock(&pb.Block{Version: proto.Uint32(3), Context: proto.String("a\xff")}); err == nil || !strings.Contains(err.Error(), "the context is not valid UTF-8") {
+	if _, err := protoBlockToTokenBlock(&pb.Block{Version: proto.Uint32(3), Context: proto.String("a\xff")}, nil); err == nil || !strings.Contains(err.Error(), "the context is not valid UTF-8") {
 		t.Fatalf("protoBlockToTokenBlock(bad context) = %v, want invalid UTF-8 context error", err)
 	}
 
@@ -887,5 +947,91 @@ func TestBlockConvertRefusesInvalidUTF8(t *testing.T) {
 	}
 	if err := auth2.LoadPolicies(rawPolicies); err == nil || !strings.Contains(err.Error(), "a symbol is not valid UTF-8") {
 		t.Fatalf("LoadPolicies(bad symbol) = %v, want invalid UTF-8 symbol error", err)
+	}
+}
+
+// The builders refuse the strings that Unmarshal refuses, so that the
+// tokens that they make can be read. The same for the saved policies.
+func TestBuildRefusesInvalidUTF8(t *testing.T) {
+	publicRoot, privateRoot, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	invalid := Fact{Predicate{Name: "right", IDs: []Term{String("a\xff")}}}
+
+	builder := NewBuilder(privateRoot)
+	require.NoError(t, builder.AddAuthorityFact(invalid))
+	_, err = builder.Build()
+	require.ErrorContains(t, err, "a symbol is not valid UTF-8")
+
+	builder = NewBuilder(privateRoot)
+	builder.SetContext("\xff")
+	_, err = builder.Build()
+	require.ErrorContains(t, err, "the context is not valid UTF-8")
+
+	token, err := NewBuilder(privateRoot).Build()
+	require.NoError(t, err)
+	block := token.CreateBlock()
+	require.NoError(t, block.AddFact(invalid))
+	_, err = token.Append(rand.Reader, block.Build())
+	require.ErrorContains(t, err, "a symbol is not valid UTF-8")
+
+	saver, err := token.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	saver.AddFact(invalid)
+	_, err = saver.SerializePolicies()
+	require.ErrorContains(t, err, "a symbol is not valid UTF-8")
+
+	saved, err := proto.Marshal(&pb.AuthorizerPolicies{Version: proto.Uint32(3), Symbols: []string{"a\xff"}})
+	require.NoError(t, err)
+	loader, err := token.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	require.ErrorContains(t, loader.LoadPolicies(saved), "a symbol is not valid UTF-8")
+}
+
+// biscuit-rust refuses these blocks: a block of version 3 where a check has
+// a kind, also the default one, and a regular operation that has the name
+// of an extern function.
+func TestBlockConvertRefusedByRust(t *testing.T) {
+	block := func(version uint32, kind *pb.Check_Kind, ops ...*pb.Op) *pb.Block {
+		return &pb.Block{
+			Version: proto.Uint32(version),
+			Symbols: []string{"name"},
+			Checks: []*pb.Check{{
+				Kind: kind,
+				Queries: []*pb.Rule{{
+					Head:        &pb.Predicate{Name: proto.Uint64(0)},
+					Expressions: []*pb.Expression{{Ops: ops}},
+				}},
+			}},
+		}
+	}
+	value := &pb.Op{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Bool{Bool: true}}}}
+	name := proto.Uint64(uint64(datalog.OFFSET))
+	unary := func(kind pb.OpUnary_Kind, ffi *uint64) *pb.Op {
+		return &pb.Op{Content: &pb.Op_Unary{Unary: &pb.OpUnary{Kind: kind.Enum(), FfiName: ffi}}}
+	}
+	binary := func(kind pb.OpBinary_Kind, ffi *uint64) *pb.Op {
+		return &pb.Op{Content: &pb.Op_Binary{Binary: &pb.OpBinary{Kind: kind.Enum(), FfiName: ffi}}}
+	}
+
+	for desc, tc := range map[string]struct {
+		block *pb.Block
+		valid bool
+	}{
+		"v3 without a check kind":          {block(3, nil, value), true},
+		"v3 with the default check kind":   {block(3, pb.Check_One.Enum(), value), false},
+		"v4 with the default check kind":   {block(4, pb.Check_One.Enum(), value), true},
+		"negate":                           {block(6, nil, value, unary(pb.OpUnary_Negate, nil)), true},
+		"negate with an extern name":       {block(6, nil, value, unary(pb.OpUnary_Negate, name)), false},
+		"unary extern function":            {block(6, nil, value, unary(pb.OpUnary_Ffi, name)), true},
+		"strict equal":                     {block(6, nil, value, value, binary(pb.OpBinary_Equal, nil)), true},
+		"strict equal with an extern name": {block(6, nil, value, value, binary(pb.OpBinary_Equal, name)), false},
+		"binary extern function":           {block(6, nil, value, value, binary(pb.OpBinary_Ffi, name)), true},
+	} {
+		_, err := protoBlockToTokenBlock(tc.block, nil)
+		if tc.valid {
+			require.NoError(t, err, desc)
+		} else {
+			require.Error(t, err, desc)
+		}
 	}
 }

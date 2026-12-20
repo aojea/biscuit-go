@@ -16,10 +16,14 @@ import (
 var (
 	ErrVariableInFact = errors.New("parser: a fact cannot contain any variables")
 	ErrVariableInSet  = errors.New("parser: a set cannot contain any variables")
+	// ErrUnboundVariable is returned for a rule that has a variable, in its
+	// head or in an expression, that no predicate of its body binds.
+	ErrUnboundVariable = errors.New("parser: the rule contains variables that are not bound by predicates in the rule's body")
 	// ErrNestingTooDeep is returned for a source with more levels of
 	// parentheses, brackets, braces and `!` than the parser accepts.
 	ErrNestingTooDeep = errors.New("parser: the source is nested too deep")
-	// ErrInvalidUTF8 is returned for a source that is not valid UTF-8.
+	// ErrInvalidUTF8 is returned for a source that is not valid UTF-8. A
+	// token cannot have a string that is not UTF-8.
 	ErrInvalidUTF8 = errors.New("parser: the source is not valid UTF-8")
 )
 
@@ -28,17 +32,21 @@ var (
 // Method names (length, contains, ...) lex as Ident; the grammar matches them
 // by value after a Dot.
 var BiscuitLexerRules = []lexer.SimpleRule{
-	{Name: "Keyword", Pattern: `\b(check if|allow if|deny if)\b`},
+	{Name: "Keyword", Pattern: `\b(check if|check all|reject if|allow if|deny if)\b`},
 	{Name: "Hex", Pattern: `hex:([0-9a-fA-F]{2})*`},
+	{Name: "PublicKey", Pattern: `\b(ed25519|secp256r1)/[0-9a-fA-F]+`},
 	{Name: "Dot", Pattern: `\.`},
 	{Name: "Arrow", Pattern: `<-`},
+	{Name: "ClosureArrow", Pattern: `->`},
 	{Name: "Or", Pattern: `\|\|`},
 	{Name: "And", Pattern: `&&`},
-	{Name: "Operator", Pattern: `==|>=|<=|>|<|\+|-|\*`},
+	{Name: "Operator", Pattern: `===|==|!==|!=|>=|<=|>|<|\+|-|\*`},
 	{Name: "Comment", Pattern: `//[^\n]*`},
-	{Name: "String", Pattern: `\"[^\"]*\"`},
+	// A string has three escapes. A string with another escape is a token
+	// of its own, which the parser refuses with a message about the escape.
+	{Name: "String", Pattern: `"(\\["\\n]|[^"\\])*"`},
+	{Name: "InvalidString", Pattern: `"(\\.|[^"\\])*"`},
 	{Name: "Variable", Pattern: `\$[a-zA-Z0-9_:]+`},
-	{Name: "Parameter", Pattern: `\{[a-zA-Z0-9_:]+\}`},
 	{Name: "DateTime", Pattern: `\d\d\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|([-+]\d\d:\d\d))?`},
 	{Name: "Int", Pattern: `[0-9]+`},
 	{Name: "Bool", Pattern: `\b(true|false)\b`},
@@ -50,9 +58,22 @@ var BiscuitLexerRules = []lexer.SimpleRule{
 
 var DefaultParserOptions = []participle.Option{
 	participle.Lexer(lexer.MustSimple(BiscuitLexerRules)),
-	participle.UseLookahead(1),
+	// A method argument may be `$p -> body` or an expression starting with a
+	// variable; the second token decides.
+	participle.UseLookahead(2),
 	participle.Elide("Whitespace", "EOL"),
-	participle.Unquote("String"),
+	// A String token keeps its quotes, and StringLiteral removes them. The
+	// grammar compares the text of a token with its literals: without the
+	// quotes, the string "," would be a comma and "hex:00" would be bytes.
+	participle.Map(refuseInvalidString, "InvalidString"),
+}
+
+// refuseInvalidString reports a string with an escape that is not valid.
+// The error comes from the lexer, and not from the capture of the string:
+// the parser would take that one as an alternative that does not match, and
+// would report the token that it expected in place of the string.
+func refuseInvalidString(token lexer.Token) (lexer.Token, error) {
+	return token, participle.Errorf(token.Pos, `invalid escape in the string %s: only \", \\ and \n are valid`, token.Value)
 }
 
 type Parser interface {
@@ -105,12 +126,15 @@ func New() Parser {
 
 // maxNesting is the deepest nesting that the parser accepts in a source.
 // The parser calls itself for each level, and each level needs some
-// kilobytes of stack: without a limit, a deeply nested source can exhaust
-// the Go stack with a fatal unrecoverable runtime overflow.
+// kilobytes of stack: without a limit, a source of 50 kB of `(` needs a
+// gigabyte of memory, and a longer one stops the process with a stack
+// overflow, which is not a panic that the caller can recover.
 const maxNesting = 256
 
 // checkNesting returns ErrNestingTooDeep for a source that the parser
-// cannot read in a bounded stack.
+// cannot read in a bounded stack. The levels are the parentheses, brackets
+// and braces that are open, plus the `!` operators of the statement, each
+// of which can hold the expression after it.
 func checkNesting(source string) error {
 	open, negations := 0, 0
 	for i := 0; i < len(source); i++ {
@@ -153,14 +177,14 @@ func checkNesting(source string) error {
 }
 
 // parse reads a source with one of the parsers of the grammar.
-func parse[T any](p *participle.Parser[T], name string, source string) (*T, error) {
+func parse[T any](parser *participle.Parser[T], name string, source string) (*T, error) {
 	if !utf8.ValidString(source) {
 		return nil, ErrInvalidUTF8
 	}
 	if err := checkNesting(source); err != nil {
 		return nil, err
 	}
-	return p.ParseString(name, source)
+	return parser.ParseString(name, source)
 }
 
 func (p *parser) Fact(fact string, parameters ParametersMap) (biscuit.Fact, error) {
@@ -192,19 +216,12 @@ func (p *parser) Check(check string, parameters ParametersMap) (biscuit.Check, e
 		return biscuit.Check{}, err
 	}
 
-	queries := make([]biscuit.Rule, len(parsed.Queries))
-	for i, q := range parsed.Queries {
-		query, err := q.ToBiscuit(parameters)
-		if err != nil {
-			return biscuit.Check{}, err
-		}
-
-		queries[i] = *query
+	c, err := parsed.ToBiscuit(parameters)
+	if err != nil {
+		return biscuit.Check{}, err
 	}
 
-	return biscuit.Check{
-		Queries: queries,
-	}, nil
+	return *c, nil
 }
 
 func (p *parser) Policy(policy string, parameters ParametersMap) (biscuit.Policy, error) {

@@ -13,14 +13,26 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func tokenBlockToProtoBlock(input *Block) (*pb.Block, error) {
+// tokenBlockToProtoBlock serializes a block. keys is the key table of the
+// token before this block; the keys the block introduces come after.
+func tokenBlockToProtoBlock(input *Block, keys publicKeyTable) (*pb.Block, error) {
 	if err := checkUTF8(*input.symbols, input.context); err != nil {
 		return nil, fmt.Errorf("biscuit: failed to convert token block to proto block: %w", err)
+	}
+	keys, err := keys.extend(input.publicKeys...)
+	if err != nil {
+		return nil, err
 	}
 	out := &pb.Block{
 		Symbols: *input.symbols,
 		Context: proto.String(input.context),
 		Version: proto.Uint32(input.version),
+	}
+	for _, k := range input.publicKeys {
+		out.PublicKeys = append(out.PublicKeys, tokenPublicKeyToProtoPublicKey(k))
+	}
+	if out.Scope, err = tokenScopesToProtoScopes(input.scopes, keys); err != nil {
+		return nil, err
 	}
 
 	facts := input.facts
@@ -39,7 +51,7 @@ func tokenBlockToProtoBlock(input *Block) (*pb.Block, error) {
 	if rules != nil {
 		out.Rules = make([]*pb.Rule, len(rules))
 		for i, rule := range rules {
-			r, err := tokenRuleToProtoRuleV2(rule)
+			r, err := tokenRuleToProtoRuleV2(rule, keys)
 			if err != nil {
 				return nil, err
 			}
@@ -51,7 +63,7 @@ func tokenBlockToProtoBlock(input *Block) (*pb.Block, error) {
 	if checks != nil {
 		out.Checks = make([]*pb.Check, len(checks))
 		for i, check := range checks {
-			c, err := tokenCheckToProtoCheckV2(check)
+			c, err := tokenCheckToProtoCheckV2(check, keys)
 			if err != nil {
 				return nil, err
 			}
@@ -80,7 +92,9 @@ func checkUTF8(symbols []string, context string) error {
 	return nil
 }
 
-func protoBlockToTokenBlock(input *pb.Block) (*Block, error) {
+// protoBlockToTokenBlock deserializes a block. keys is the key table of the
+// token before this block; the keys the block introduces come after.
+func protoBlockToTokenBlock(input *pb.Block, keys publicKeyTable) (*Block, error) {
 	if err := checkUTF8(input.Symbols, input.GetContext()); err != nil {
 		return nil, fmt.Errorf("biscuit: failed to convert proto block to token block: %w", err)
 	}
@@ -90,6 +104,24 @@ func protoBlockToTokenBlock(input *pb.Block) (*Block, error) {
 	var facts datalog.FactSet
 	var rules []datalog.Rule
 	var checks []datalog.Check
+
+	var publicKeys []datalog.PublicKey
+	for _, pbKey := range input.PublicKeys {
+		key, err := protoScopeKeyToTokenPublicKey(pbKey)
+		if err != nil {
+			return nil, fmt.Errorf("biscuit: failed to convert proto block to token block: %w", err)
+		}
+		publicKeys = append(publicKeys, key)
+	}
+	keys, err := keys.extend(publicKeys...)
+	if err != nil {
+		return nil, fmt.Errorf("biscuit: failed to convert proto block to token block: %w", err)
+	}
+
+	scopes, err := protoScopesToTokenScopes(input.Scope, keys)
+	if err != nil {
+		return nil, fmt.Errorf("biscuit: failed to convert proto block to token block: %w", err)
+	}
 
 	if input.GetVersion() < MinSchemaVersion {
 		return nil, fmt.Errorf(
@@ -107,7 +139,7 @@ func protoBlockToTokenBlock(input *pb.Block) (*Block, error) {
 	}
 
 	switch input.GetVersion() {
-	case 3:
+	case blockVersion3_0, blockVersion3_1, blockVersion3_2, blockVersion3_3:
 		facts = make(datalog.FactSet, len(input.Facts))
 		rules = make([]datalog.Rule, len(input.Rules))
 		checks = make([]datalog.Check, len(input.Checks))
@@ -121,7 +153,7 @@ func protoBlockToTokenBlock(input *pb.Block) (*Block, error) {
 		}
 
 		for i, pbRule := range input.Rules {
-			r, err := protoRuleToTokenRuleV2(pbRule)
+			r, err := protoRuleToTokenRuleV2(pbRule, keys)
 			if err != nil {
 				return nil, err
 			}
@@ -129,7 +161,12 @@ func protoBlockToTokenBlock(input *pb.Block) (*Block, error) {
 		}
 
 		for i, pbCheck := range input.Checks {
-			c, err := protoCheckToTokenCheckV2(pbCheck)
+			// The kind of a check is a field of datalog v3.1. A v3.0 block
+			// that has it, also with the default kind, is not valid.
+			if pbCheck.Kind != nil && input.GetVersion() < blockVersion3_1 {
+				return nil, errBlockVersion(input.GetVersion(), blockVersion3_1)
+			}
+			c, err := protoCheckToTokenCheckV2(pbCheck, keys)
 			if err != nil {
 				return nil, err
 			}
@@ -139,14 +176,30 @@ func protoBlockToTokenBlock(input *pb.Block) (*Block, error) {
 		return nil, fmt.Errorf("biscuit: failed to convert proto block to token block: unsupported version: %d", input.GetVersion())
 	}
 
+	if required := readableVersion(facts, scopes, rules, checks); input.GetVersion() < required {
+		return nil, errBlockVersion(input.GetVersion(), required)
+	}
+
 	return &Block{
-		symbols: &symbols,
-		facts:   &facts,
-		rules:   rules,
-		checks:  checks,
-		context: input.GetContext(),
-		version: input.GetVersion(),
+		symbols:    &symbols,
+		facts:      &facts,
+		rules:      rules,
+		checks:     checks,
+		scopes:     scopes,
+		publicKeys: publicKeys,
+		context:    input.GetContext(),
+		version:    input.GetVersion(),
 	}, nil
+}
+
+// errBlockVersion reports a block that declares a version lower than the
+// version that its content needs.
+func errBlockVersion(declared, needed uint32) error {
+	return fmt.Errorf(
+		"biscuit: failed to convert proto block to token block: block version %d uses features of version %d",
+		declared,
+		needed,
+	)
 }
 
 /*func tokenSignatureToProtoSignature(ts *sig.TokenSignature) *pb.Signature {

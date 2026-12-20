@@ -11,6 +11,13 @@ biscuit-go is an implementation of [Biscuit](https://github.com/eclipse-biscuit/
 
 ## Specification compatibility
 
+This library accepts datalog `v3.0` to `v3.3` blocks (block versions `3` to `6`, see
+`MaxSchemaVersion`): `trusting` scopes, `check all`, `reject if`, the heterogeneous `==` and `!=`,
+`null`, the lazy `&&` and `||`, the `.all()` / `.any()` closures, arrays, maps, `.type()`,
+`extern::` function calls (registered with `WithExternFuncs`) and `.try_or()`. The
+[specification sample suite](./samples) runs in CI. The `datalog.World` methods take the origin of
+each fact and the origins each rule trusts.
+
 Tokens may be signed with Ed25519 or ECDSA on P-256 (`secp256r1`). `Biscuit.AuthorizerFrom`
 takes a `RootKeyProvider` (`RootKey`, `RootKeysByID`, or your own function) for either key type;
 `Biscuit.Authorizer` and `Biscuit.AuthorizerFor` keep working with Ed25519 keys.
@@ -62,7 +69,7 @@ if err != nil {
 // Attenuate the biscuit by appending a new block to it
 blockBuilder := b.CreateBlock()
 block, err := parser.FromStringBlockWithParams(`
-		check if resource($file), operation($permission), [{read}].contains($permission);`,
+		check if resource($file), operation($permission), {{read}}.contains($permission);`,
 	map[string]biscuit.Term{"read": biscuit.String("read")})
 if err != nil {
 	panic(fmt.Errorf("failed to parse block: %v", err))

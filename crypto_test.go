@@ -403,8 +403,8 @@ func TestMixedAlgorithmChains(t *testing.T) {
 		t.Helper()
 		pbBlock, err := tokenBlockToProtoBlock(&Block{
 			symbols: defaultSymbolTable.Clone().SplitOff(defaultSymbolTable.Len()),
-			version: MaxSchemaVersion,
-		})
+			version: blockVersion3_0,
+		}, nil)
 		if err != nil {
 			t.Fatalf("tokenBlockToProtoBlock: %v", err)
 		}
@@ -453,7 +453,7 @@ func TestMixedAlgorithmChains(t *testing.T) {
 			var nextSecret []byte
 
 			for i, nextAlg := range tc.nextAlgs {
-				sb, sec, err := signBlock(signer, nextAlg, emptyBytes, MaxSchemaVersion, rand.Reader, signed...)
+				sb, sec, err := signBlock(signer, nextAlg, emptyBytes, blockVersion3_0, rand.Reader, signed...)
 				if err != nil {
 					t.Fatalf("signBlock[%d]: %v", i, err)
 				}

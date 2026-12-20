@@ -1,10 +1,15 @@
 # Unreleased
 
 - Add ECDSA `secp256r1` (P-256) key support, signature payload version 1, `NewBuilderWithSigner` (supporting `crypto.Signer` and `crypto.MessageSigner`), and `RootKeyProvider` / `RootKey` / `RootKeysByID` / `Biscuit.AuthorizerFrom` using the Go 1.25 standard library `crypto` packages (Antonio Ojea)
+- Add Datalog v3.1 support: fact origin tracking, `trusting` scopes (`authority`, `previous`, public keys), `check all`, negative integer literals, bitwise operators (`&`, `|`, `^`), and `!=` (Antonio Ojea)
+- Add Datalog v3.3 support: `reject if`, `null`, `===` / `!==`, `.type()`, closures (`.any()` / `.all()`, lazy `&&` / `||`), `.try_or()`, `Array`, `Map`, `.get()`, `extern::` FFI (`ExternFunc`, `WithExternFuncs`), and strict per-block symbol/key validation (Antonio Ojea)
 
 ## Breaking changes
 
 - Update protobuf schema to Biscuit spec v3.3 (`b3d3fe2`), removing the `V2` suffix from `pb` message and field names (`FactV2` -> `Fact`, `RuleV2` -> `Rule`, `CheckV2` -> `Check`, `PredicateV2` -> `Predicate`, `ExpressionV2` -> `Expression`, `TermV2` -> `Term`, `Block.{Facts,Rules,Checks}V2` -> `Block.{Facts,Rules,Checks}`, and `File_biscuit_proto` -> `File_schema_proto`). Wire format and root `biscuit` package API are unchanged (#206) (Antonio Ojea)
+- Add `AddScope` to `Authorizer` and `BlockBuilder`, add `AddAuthorityScope` to `Builder`, and bump `MaxSchemaVersion` from `3` to `6` (Antonio Ojea)
+- Update `datalog.World` methods (`AddFact`, `AddRule`, `Facts`, `Rules`, `Query`, `QueryRule`) for fact origin tracking and remove `World.QueryRuleWithError` and `Rule.Apply` (Antonio Ojea)
+- Update `parser` exported participle AST structs and `ToExpr` methods for Datalog v3.1-v3.3 grammar precedence and error propagation (Antonio Ojea)
 
 # `v2.2.3`
 
