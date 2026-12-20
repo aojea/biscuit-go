@@ -453,7 +453,7 @@ func TestMixedAlgorithmChains(t *testing.T) {
 			var nextSecret []byte
 
 			for i, nextAlg := range tc.nextAlgs {
-				sb, sec, err := signBlock(signer, nextAlg, emptyBytes, blockVersion3_0, rand.Reader, signed...)
+				sb, sec, err := signBlock(signer, nextAlg, emptyBytes, blockVersion3_0, nil, rand.Reader, signed...)
 				if err != nil {
 					t.Fatalf("signBlock[%d]: %v", i, err)
 				}
@@ -1116,9 +1116,11 @@ func TestKeyValidationEdgeCases(t *testing.T) {
 		if err := checkSignedBlockFormat(&pb.SignedBlock{NextKey: validEdKey, Signature: make([]byte, 63)}, validEdKey); !errors.Is(err, ErrInvalidSignatureSize) {
 			t.Fatalf("short Ed25519 block sig = %v, want %v", err, ErrInvalidSignatureSize)
 		}
+		v1 := signatureVersionV1
 		if err := checkSignedBlockFormat(&pb.SignedBlock{
 			NextKey:           validEdKey,
 			Signature:         make([]byte, 64),
+			Version:           &v1,
 			ExternalSignature: &pb.ExternalSignature{PublicKey: &pb.PublicKey{Algorithm: &edAlg, Key: []byte{1}}},
 		}, validEdKey); !errors.Is(err, ErrInvalidKeySize) {
 			t.Fatalf("bad external key = %v, want %v", err, ErrInvalidKeySize)
@@ -1126,6 +1128,7 @@ func TestKeyValidationEdgeCases(t *testing.T) {
 		if err := checkSignedBlockFormat(&pb.SignedBlock{
 			NextKey:           validEdKey,
 			Signature:         make([]byte, 64),
+			Version:           &v1,
 			ExternalSignature: &pb.ExternalSignature{PublicKey: validEdKey, Signature: nil},
 		}, validEdKey); !errors.Is(err, ErrInvalidSignatureSize) {
 			t.Fatalf("empty external sig = %v, want %v", err, ErrInvalidSignatureSize)
@@ -1133,6 +1136,7 @@ func TestKeyValidationEdgeCases(t *testing.T) {
 		if err := checkSignedBlockFormat(&pb.SignedBlock{
 			NextKey:           validEdKey,
 			Signature:         make([]byte, 64),
+			Version:           &v1,
 			ExternalSignature: &pb.ExternalSignature{PublicKey: validEdKey, Signature: make([]byte, 63)},
 		}, validEdKey); !errors.Is(err, ErrInvalidSignatureSize) {
 			t.Fatalf("short Ed25519 external sig = %v, want %v", err, ErrInvalidSignatureSize)

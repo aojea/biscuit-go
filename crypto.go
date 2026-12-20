@@ -48,6 +48,7 @@ const (
 // src/crypto/mod.rs.
 var (
 	sigTagBlock       = []byte("\x00BLOCK\x00")
+	sigTagExternal    = []byte("\x00EXTERNAL\x00")
 	sigTagVersion     = []byte("\x00VERSION\x00")
 	sigTagPayload     = []byte("\x00PAYLOAD\x00")
 	sigTagAlgorithm   = []byte("\x00ALGORITHM\x00")
@@ -382,6 +383,55 @@ func blockSignaturePayload(block, prev *pb.SignedBlock) ([]byte, error) {
 	}
 }
 
+// externalSignaturePayload builds the bytes signed by a third party for a
+// third-party block (SPECIFICATIONS.md, "external signature payload v1", and
+// biscuit-rust's generate_external_signature_payload_v1):
+//
+//	"\0EXTERNAL\0" || "\0VERSION\0" || le32(version) ||
+//	"\0PAYLOAD\0" || payload ||
+//	"\0PREVSIG\0" || previousSignature
+func externalSignaturePayload(payload, previousSignature []byte, version uint32) []byte {
+	var ver [4]byte
+	binary.LittleEndian.PutUint32(ver[:], version)
+	n := len(sigTagExternal) + len(sigTagVersion) + len(ver) +
+		len(sigTagPayload) + len(payload) +
+		len(sigTagPrevSig) + len(previousSignature)
+	out := make([]byte, 0, n)
+	out = append(out, sigTagExternal...)
+	out = append(out, sigTagVersion...)
+	out = append(out, ver[:]...)
+	out = append(out, sigTagPayload...)
+	out = append(out, payload...)
+	out = append(out, sigTagPrevSig...)
+	out = append(out, previousSignature...)
+	return out
+}
+
+// verifyExternalSignature checks a third-party block's external signature
+// against previousSignature (the signature of the preceding block).
+// Third-party blocks require signature payload version 1 (SPECIFICATIONS.md).
+func verifyExternalSignature(block *pb.SignedBlock, previousSignature []byte) error {
+	if block.GetVersion() != signatureVersionV1 {
+		return fmt.Errorf("biscuit: third-party blocks require block signature version 1, got %d", block.GetVersion())
+	}
+	ext := block.GetExternalSignature()
+	if ext == nil {
+		return nil
+	}
+	pub, err := parsePublicKey(ext.GetPublicKey().GetAlgorithm(), ext.GetPublicKey().GetKey())
+	if err != nil {
+		return err
+	}
+	if ext.GetPublicKey().GetAlgorithm() == pb.PublicKey_Ed25519 && len(ext.GetSignature()) != ed25519.SignatureSize {
+		return ErrInvalidSignatureSize
+	}
+	payload := externalSignaturePayload(block.GetBlock(), previousSignature, signatureVersionV1)
+	if err := verifyPayload(pub, payload, ext.GetSignature()); err != nil {
+		return fmt.Errorf("biscuit: invalid external signature: %w", err)
+	}
+	return nil
+}
+
 // sealSignaturePayload builds the bytes signed for pb.Proof.FinalSignature
 // when sealing a token (matching biscuit-rust's generate_seal_signature_payload_v0):
 //
@@ -503,9 +553,12 @@ func checkSignedBlockFormat(sb *pb.SignedBlock, signedBy *pb.PublicKey) error {
 	}
 	if ext := sb.GetExternalSignature(); ext != nil {
 		// SPECIFICATIONS.md: the authority block cannot carry an external
-		// signature.
+		// signature, and third-party blocks require signature payload v1.
 		if signedBy == nil {
 			return errors.New("biscuit: the authority block cannot carry an external signature")
+		}
+		if sb.GetVersion() != signatureVersionV1 {
+			return fmt.Errorf("biscuit: third-party blocks require block signature version 1, got %d", sb.GetVersion())
 		}
 		if _, err := parsePublicKey(ext.GetPublicKey().GetAlgorithm(), ext.GetPublicKey().GetKey()); err != nil {
 			return err

@@ -2,6 +2,7 @@
 
 - Add ECDSA `secp256r1` (P-256) key support, signature payload version 1, `NewBuilderWithSigner` (supporting `crypto.Signer` and `crypto.MessageSigner`), and `RootKeyProvider` / `RootKey` / `RootKeysByID` / `Biscuit.AuthorizerFrom` using the Go 1.25 standard library `crypto` packages (Antonio Ojea)
 - Add Datalog v3.1 support: fact origin tracking, `trusting` scopes (`authority`, `previous`, public keys), `check all`, negative integer literals, bitwise operators (`&`, `|`, `^`), and `!=` (Antonio Ojea)
+- Add third-party blocks (Datalog v3.2): `ThirdPartyBlockRequest`, `ThirdPartyBlockContents`, `NewThirdPartyBlockBuilder`, and `Biscuit.AppendThirdPartyBlock` (Antonio Ojea)
 - Add Datalog v3.3 support: `reject if`, `null`, `===` / `!==`, `.type()`, closures (`.any()` / `.all()`, lazy `&&` / `||`), `.try_or()`, `Array`, `Map`, `.get()`, `extern::` FFI (`ExternFunc`, `WithExternFuncs`), and strict per-block symbol/key validation (Antonio Ojea)
 
 ## Breaking changes

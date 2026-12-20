@@ -237,6 +237,15 @@ func tokenPublicKeyToProtoPublicKey(key datalog.PublicKey) *pb.PublicKey {
 	}
 }
 
+// protoPublicKeyToTokenPublicKey reads a key that verifies a signature: the
+// key of a third party. Its encoding is checked.
+func protoPublicKeyToTokenPublicKey(key *pb.PublicKey) (datalog.PublicKey, error) {
+	if _, err := parsePublicKey(key.GetAlgorithm(), key.GetKey()); err != nil {
+		return datalog.PublicKey{}, err
+	}
+	return protoScopeKeyToTokenPublicKey(key)
+}
+
 // protoScopeKeyToTokenPublicKey reads a key of the key table of a block. A
 // scope holds a key as data, as in biscuit-rust: it is compared with the
 // keys that signed the third-party blocks, whose encoding is checked. A key

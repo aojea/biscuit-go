@@ -200,11 +200,7 @@ type Validation struct {
 //
 // unsupported lists the samples inside the supported version range that
 // cannot pass yet; each entry is removed by the change that closes the gap.
-var unsupported = map[string]string{
-	"test024_third_party.bc":           "third-party blocks",
-	"test026_public_keys_interning.bc": "third-party blocks",
-	"test037_secp256r1_third_party.bc": "third-party blocks",
-}
+var unsupported = map[string]string{}
 
 func maxBlockVersion(c TestCase) uint32 {
 	var v uint32
