@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -655,7 +654,11 @@ func (r Rule) validate() error {
 	return nil
 }
 
+// convert gives the symbols of the rule in the order of biscuit-rust: the
+// head, the body, then the expressions.
 func (r Rule) convert(symbols *datalog.SymbolTable) datalog.Rule {
+	head := r.Head.convert(symbols)
+
 	dlBody := make([]datalog.Predicate, len(r.Body))
 	for i, p := range r.Body {
 		dlBody[i] = p.convert(symbols)
@@ -666,7 +669,7 @@ func (r Rule) convert(symbols *datalog.SymbolTable) datalog.Rule {
 		dlExpressions[i] = e.convert(symbols)
 	}
 	return datalog.Rule{
-		Head:        r.Head.convert(symbols),
+		Head:        head,
 		Body:        dlBody,
 		Expressions: dlExpressions,
 		Scopes:      slices.Clone(r.Scopes),
@@ -1141,14 +1144,16 @@ type Predicate struct {
 	IDs  []Term
 }
 
+// convert gives the name its symbol before the terms, as biscuit-rust does.
 func (p Predicate) convert(symbols *datalog.SymbolTable) datalog.Predicate {
+	name := symbols.Insert(p.Name)
 	var ids []datalog.Term
 	for _, a := range p.IDs {
 		ids = append(ids, a.convert(symbols))
 	}
 
 	return datalog.Predicate{
-		Name:  symbols.Insert(p.Name),
+		Name:  name,
 		Terms: ids,
 	}
 }
@@ -1247,22 +1252,26 @@ type Set []Term
 
 func (a Set) Type() TermType { return TermTypeSet }
 
+// convert gives the elements their symbols in the order in which
+// biscuit-rust keeps a set, so that the same source gives the same symbol
+// table.
 func (a Set) convert(symbols *datalog.SymbolTable) datalog.Term {
 	datalogSet := make(datalog.Set, 0, len(a))
-	for _, e := range a {
+	for _, e := range a.canonical() {
 		datalogSet = append(datalogSet, e.convert(symbols))
 	}
 	return datalog.NewSet(datalogSet...)
 }
+
+// String prints the set as the block has it: see canonical.
 func (a Set) String() string {
 	if len(a) == 0 {
 		return "{,}"
 	}
 	elts := make([]string, 0, len(a))
-	for _, e := range a {
+	for _, e := range a.canonical() {
 		elts = append(elts, e.String())
 	}
-	sort.Strings(elts)
 	return fmt.Sprintf("{%s}", strings.Join(elts, ", "))
 }
 
@@ -1297,17 +1306,23 @@ type Map []MapEntry
 
 func (m Map) Type() TermType { return TermTypeMap }
 
+// convert gives the keys and the values their symbols in the order in which
+// biscuit-rust keeps a map, so that the same source gives the same symbol
+// table.
 func (m Map) convert(symbols *datalog.SymbolTable) datalog.Term {
-	entries := make([]datalog.MapEntry, len(m))
-	for i, e := range m {
+	sorted := m.canonical()
+	entries := make([]datalog.MapEntry, len(sorted))
+	for i, e := range sorted {
 		entries[i] = datalog.MapEntry{Key: e.Key.convert(symbols), Value: e.Value.convert(symbols)}
 	}
 	return datalog.NewMap(entries...)
 }
 
+// String prints the map as the block has it: see canonical.
 func (m Map) String() string {
-	entries := make([]string, len(m))
-	for i, e := range m {
+	sorted := m.canonical()
+	entries := make([]string, len(sorted))
+	for i, e := range sorted {
 		entries[i] = fmt.Sprintf("%s: %s", e.Key, e.Value)
 	}
 	return fmt.Sprintf("{%s}", strings.Join(entries, ", "))

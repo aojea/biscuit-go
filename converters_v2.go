@@ -229,7 +229,8 @@ func protoIDToTokenIDV2(input *pb.Term) (*datalog.Term, error) {
 			}
 			datalogSet = append(datalogSet, *datalogElt)
 		}
-		// A set has each element once, whatever the token has.
+		// biscuit-rust keeps the elements sorted and has each element once,
+		// whatever the token has.
 		id = datalog.NewSet(datalogSet...)
 	case *pb.Term_Array:
 		elts := input.GetArray().GetArray()

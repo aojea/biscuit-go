@@ -58,8 +58,10 @@ type authorizer struct {
 	// facts are the facts that were added to the authorizer, in order. The
 	// world has them too: this list is for the print of the world.
 	facts []Fact
-	// rules are the rules of the authorizer. They are put in the world each
-	// time it is run, once the scopes they default to are known.
+	// rules are the rules of the authorizer. They get their symbols and are
+	// put in the world each time it is run: after the facts of the
+	// authorizer, as in biscuit-rust, and once the scopes they default to
+	// are known.
 	rules []Rule
 
 	// blocksByKey maps the public key of a third-party block, as printed
@@ -144,6 +146,7 @@ func NewVerifier(b *Biscuit, opts ...AuthorizerOption) (Authorizer, error) {
 			}
 		}
 	}
+	a.internTokenSymbols(a.baseSymbols)
 
 	a.world = a.baseWorld.Clone()
 	a.symbols = a.baseSymbols.Clone()
@@ -226,9 +229,13 @@ func runError(err error) error {
 // content: the rules of the token apply to a fact that is added between two
 // runs, and Query reads the token also before Authorize.
 //
-// The rules of the authorizer are put in the world here and not in AddRule:
-// the origins that a rule trusts depend on the scopes of the authorizer,
-// which may be added after the rule.
+// The rules of the authorizer get their symbols here and not in AddRule.
+// biscuit-rust gives the symbols of the facts of the authorizer before those
+// of its rules, also when a rule is added first: the order of the symbols
+// is the order in which a check reads the facts and a closure reads a set
+// of strings. The origins that a rule trusts depend on the scopes of the
+// authorizer, which may be added after the rule: they are resolved here
+// too.
 func (v *authorizer) load() ([]datalog.TrustedOrigins, error) {
 	var blocks []*Block
 	if v.biscuit != nil && v.biscuit.authority != nil {
@@ -475,21 +482,19 @@ func (v *authorizer) Biscuit() *Biscuit {
 // facts and the rules of the token are there after Authorize or Query. The
 // facts and the rules of the authorizer are there as soon as they are
 // added.
+//
+// A set of strings, and the string keys of a map, print in the order of
+// their symbols. The world is printed with a symbol table of its own, which
+// is filled as biscuit-rust fills the table of an authorizer snapshot: the
+// policies, then the facts, the rules and the checks of the authorizer, then
+// the blocks of the token. The worlds of the specification samples are
+// printed from such a snapshot. This is not the order of the table that the
+// authorizer evaluates with, where the token comes first.
 func (v *authorizer) PrintWorld() string {
-	loaded := 0
-	for _, r := range v.world.Rules() {
-		if r.BlockID == datalog.AuthorizerBlockID {
-			loaded++
-		}
-	}
-	if loaded >= len(v.rules) {
-		return datalog.SymbolDebugger{SymbolTable: v.symbols}.World(v.world)
-	}
-	// The world gets the rules of the authorizer when it is run. A rule
-	// that was added after the last run is printed too, from a copy.
-	symbols, world := v.symbols.Clone(), v.world.Clone()
-	for _, rule := range v.rules[loaded:] {
-		world.AddRule(datalog.AuthorizerBlockID, datalog.DefaultTrustedOrigins(), rule.convert(symbols))
+	symbols, world, err := v.snapshot()
+	if err != nil {
+		// A term that does not convert: print the world as it is.
+		symbols, world = v.symbols, v.world
 	}
 	return datalog.SymbolDebugger{SymbolTable: symbols}.World(world)
 }

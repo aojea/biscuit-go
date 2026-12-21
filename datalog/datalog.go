@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,20 +56,21 @@ var (
 	_ Term = Map(nil)
 )
 
-// Set is a set of terms. NewSet makes it with each element once. The order
-// of the elements has no meaning: Equal does not depend on it, and a set
-// prints in the order of the text of its elements.
+// Set is a set of terms. NewSet makes it in the form that biscuit-rust
+// keeps: the elements in order, each one once. A Set that is made in another
+// way can have its elements in any order: Equal, the print and the closures
+// of .any() and .all() do not depend on it. An element that is in it twice
+// is counted twice.
 type Set []Term
 
-// NewSet builds a set: an element given more than once is in the set once.
+// NewSet builds a set as biscuit-rust keeps it: an element given more than
+// once is in the set once, and the elements are in the order of their type
+// and value, where a string has the order of its index in the symbol table.
 func NewSet(elements ...Term) Set {
-	s := make(Set, 0, len(elements))
-	for _, e := range elements {
-		if !s.contains(e) {
-			s = append(s, e)
-		}
-	}
-	return s
+	s := make(Set, len(elements))
+	copy(s, elements)
+	slices.SortStableFunc(s, compareTerms)
+	return slices.CompactFunc(s, func(a, b Term) bool { return a.Equal(b) })
 }
 
 func (Set) Type() TermType { return TermTypeSet }
@@ -108,10 +109,9 @@ func (s Set) String() string {
 		return "{,}"
 	}
 	eltStr := make([]string, 0, len(s))
-	for _, e := range s {
+	for _, e := range sortedSet(s) {
 		eltStr = append(eltStr, e.String())
 	}
-	sort.Strings(eltStr)
 	return fmt.Sprintf("{%s}", strings.Join(eltStr, ", "))
 }
 func (s Set) Intersect(t Set) Set {
@@ -482,7 +482,11 @@ type scopedRule struct {
 type World struct {
 	// facts is kept sorted by origin so that iteration is deterministic.
 	facts []originFacts
-	rules []scopedRule
+	// ordered is a copy of facts with the facts of each origin in the order
+	// of candidates. It is nil until a check or a policy reads the facts,
+	// and after a fact is added.
+	ordered atomic.Pointer[[]originFacts]
+	rules   []scopedRule
 
 	runLimits runLimits
 	// deadline is the time limit of the last Run, which QueryMatch and
@@ -513,8 +517,10 @@ func (w *World) AddFact(origin Origin, f Fact) bool {
 }
 
 // factsOf returns the facts of origin, adding the origin when the world has
-// none. The pointer is valid until the next origin is added.
+// none. The pointer is valid until the next origin is added. The caller
+// adds a fact: the sorted copy of the facts is dropped.
 func (w *World) factsOf(origin Origin) *FactSet {
+	w.ordered.Store(nil)
 	i, found := slices.BinarySearchFunc(w.facts, origin, func(of originFacts, o Origin) int {
 		return of.origin.Compare(o)
 	})
@@ -645,6 +651,7 @@ func (w *World) Run(syms *SymbolTable) error {
 			// Insert scans the facts of the origin
 			if err := budget.tick(len(*facts) + 1); err != nil {
 				w.facts = prevFacts
+				w.ordered.Store(nil)
 				return err
 			}
 			facts.Insert(nf.fact)
@@ -697,9 +704,8 @@ func (w *World) QueryRule(rule Rule, blockID BlockID, trusted TrustedOrigins, sy
 // trusted origins: its body matches and its expressions hold. It stops at
 // the first match, as the specification asks for the queries of a check or
 // a policy: the facts after it are not read, so an expression that would
-// fail on one of them does not. The specification does not give the order
-// in which the facts are read: here it is by origin, then the order in
-// which they were added.
+// fail on one of them does not. The facts are read in the order of
+// biscuit-rust: by origin, then by their terms.
 //
 // A rule whose head has a variable that the body does not bind cannot build a
 // head fact and has no match. Its expressions are evaluated all the same.
@@ -713,7 +719,7 @@ func (w *World) QueryMatch(rule Rule, trusted TrustedOrigins, syms *SymbolTable)
 	headBound := rule.Validate() == nil
 	found := false
 	budget := w.queryBudget()
-	err := combine(rule.variables(), rule.Body, w.visibleFacts(trusted), budget, func(res match) (bool, error) {
+	err := combine(rule.variables(), rule.Body, w.candidates(trusted), budget, func(res match) (bool, error) {
 		ok, err := holds(rule.Expressions, res.vars, syms, w.externs, budget)
 		if err != nil {
 			return false, err
@@ -734,7 +740,7 @@ func (w *World) QueryMatch(rule Rule, trusted TrustedOrigins, syms *SymbolTable)
 func (w *World) QueryMatchAll(rule Rule, trusted TrustedOrigins, syms *SymbolTable) (bool, error) {
 	found, all := false, true
 	budget := w.queryBudget()
-	err := combine(rule.variables(), rule.Body, w.visibleFacts(trusted), budget, func(res match) (bool, error) {
+	err := combine(rule.variables(), rule.Body, w.candidates(trusted), budget, func(res match) (bool, error) {
 		found = true
 		ok, err := holds(rule.Expressions, res.vars, syms, w.externs, budget)
 		if err != nil {
@@ -932,7 +938,8 @@ var ErrNotBool = errors.New("datalog: expression does not evaluate to a boolean"
 //
 // A string that an expression makes, with +, .type() or an extern function,
 // gets a symbol for this binding only: the table of the world does not grow
-// with each result.
+// with each result, and the string does not change the order of a set of
+// strings that is read later.
 //
 // budget is the time limit of the run or of the query, for the closures of
 // the expressions. A nil budget is no limit.

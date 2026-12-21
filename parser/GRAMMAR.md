@@ -78,8 +78,9 @@ Integer literals are signed 64-bit; an operation that overflows is an execution 
 - Length: `$set.length()`
 - All / Any (datalog v3.3): `$set.all($p -> $p > 0)`, `$set.any($p -> $p > 2)`. The closure parameter
   may not have the name of a variable already bound in the rule. `.all()` stops at the first element
-  for which the closure is false, and `.any()` at the first for which it is true. The order in
-  which the elements of a set are read is not specified.
+  for which the closure is false, and `.any()` at the first for which it is true. The elements of a
+  set are read in the order of their value; strings are read in the order in which the authorizer
+  got them, the token first.
 
 ### Array (datalog v3.3)
 
@@ -158,9 +159,9 @@ bodies has at least one match and every match of that body satisfies its express
 passes when none of the bodies has a match.
 
 A check and a policy stop at their first match (`check all` at the first match that does not satisfy
-the expressions): the facts after it are not read. The order in which the facts are read is not
-specified. An expression that does not give a boolean is an execution error, and not a match that
-fails.
+the expressions): the facts after it are not read. The facts are read as biscuit-rust reads them,
+by origin (the blocks in their order, then the authorizer) and then by their terms. An expression
+that does not give a boolean is an execution error, and not a match that fails.
 
 # Policy
 
