@@ -228,6 +228,20 @@ func (e InvalidRuleError) Error() string {
 	return fmt.Sprintf("datalog: variable %d in head is missing from body and/or constraints", e.MissingVariable)
 }
 
+// Validate returns an InvalidRuleError if the head of the rule has a variable
+// that no predicate of the body binds: such a rule cannot generate a fact.
+func (r Rule) Validate() error {
+	bound := r.variables()
+	for _, term := range r.Head.Terms {
+		if v, ok := term.(Variable); ok {
+			if _, ok := bound[v]; !ok {
+				return InvalidRuleError{r, v}
+			}
+		}
+	}
+	return nil
+}
+
 // variables lists the variables of the body, unbound.
 func (r Rule) variables() MatchedVariables {
 	variables := make(MatchedVariables)
@@ -627,10 +641,15 @@ func (w *World) QueryRule(rule Rule, blockID BlockID, trusted TrustedOrigins, sy
 // in which the facts are read: here it is by origin, then the order in
 // which they were added.
 //
+// A rule whose head has a variable that the body does not bind cannot build a
+// head fact and has no match. Its expressions are evaluated all the same.
+// Only a token that is not made by a builder has a query with such a head.
+//
 // After a Run, the query has the time that is left of the time limit of
 // that Run: it returns ErrWorldRunLimitTimeout when its join is still at
 // work after it. A world that was not run has no time limit.
 func (w *World) QueryMatch(rule Rule, trusted TrustedOrigins, syms *SymbolTable) (bool, error) {
+	headBound := rule.Validate() == nil
 	found := false
 	budget := w.queryBudget()
 	err := combine(rule.variables(), rule.Body, w.visibleFacts(trusted), budget, func(res match) (bool, error) {
@@ -638,7 +657,7 @@ func (w *World) QueryMatch(rule Rule, trusted TrustedOrigins, syms *SymbolTable)
 		if err != nil {
 			return false, err
 		}
-		found = ok
+		found = ok && headBound
 		return !found, nil
 	})
 	if err != nil {

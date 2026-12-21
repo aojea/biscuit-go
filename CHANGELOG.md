@@ -3,6 +3,7 @@
 - Add ECDSA `secp256r1` (P-256) key support, signature payload version 1, `NewBuilderWithSigner` (supporting `crypto.Signer` and `crypto.MessageSigner`), and `RootKeyProvider` / `RootKey` / `RootKeysByID` / `Biscuit.AuthorizerFrom` using the Go 1.25 standard library `crypto` packages (Antonio Ojea)
 - Track the origin of each fact in `datalog.World` (Antonio Ojea)
 - Stop a check or a policy at its first match, make an expression that does not give a boolean an error, wrap the errors of expressions in `ErrExecution`, and give rules, checks, policies and queries one time limit (Antonio Ojea)
+- Refuse a rule whose head has a variable that its body does not bind (`ErrInvalidBlockRule`) (Antonio Ojea)
 
 ## Breaking changes
 
@@ -14,6 +15,7 @@
 - `Authorizer.PrintWorld()` uses the Datalog origin layout (`// Facts:` / `// origin: [...]`) across all blocks and keeps rules after `Authorize()` (Antonio Ojea)
 - Expression errors in checks or policies (overflow, division by zero, type mismatch, non-boolean expression) now stop authorization with `ErrExecution` instead of counting as a non-match; an invalid regular expression in `.matches()` now returns `false` instead of an error (Antonio Ojea)
 - `parser`: adopt Datalog v3.3 syntax (`{a, b}` sets, `{,}` empty set, `===` strict equality, string escapes limited to `\"`, `\\`, `\n`, `!` precedence between `+`/`-` and comparisons, `{0}`/`{true}` parsed as sets rather than parameters), remove exported AST types `Value`, `Set`, and `Parameter.Capture`, and escape only `\` and `"` in `String.String()` (Antonio Ojea)
+- Refuse rules whose head has an unbound variable (`ErrInvalidBlockRule` in builders and authorizer even when the rule matches nothing; `ErrUnboundVariable` in `parser`) (Antonio Ojea)
 
 # `v2.2.3`
 

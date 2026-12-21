@@ -118,6 +118,9 @@ func (b *builderOptions) AddAuthorityFact(fact Fact) error {
 }
 
 func (b *builderOptions) AddAuthorityRule(rule Rule) error {
+	if err := rule.validate(); err != nil {
+		return err
+	}
 	dlRule := rule.convert(b.symbols)
 	b.rules = append(b.rules, dlRule)
 	return nil
@@ -314,6 +317,9 @@ func (b *blockBuilder) AddFact(fact Fact) error {
 }
 
 func (b *blockBuilder) AddRule(rule Rule) error {
+	if err := rule.validate(); err != nil {
+		return err
+	}
 	dlRule := rule.convert(b.symbols)
 	b.rules = append(b.rules, dlRule)
 

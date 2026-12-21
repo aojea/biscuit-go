@@ -150,9 +150,27 @@ func (v *authorizer) load() ([]datalog.TrustedOrigins, error) {
 		blocks = append([]*Block{v.biscuit.authority}, v.biscuit.blocks...)
 	}
 
+	// A rule whose head has a variable that the body does not bind is unsafe
+	// (SPECIFICATIONS.md, "Terminology") and cannot generate a fact. It is
+	// refused even when it matches nothing, and before the world gets a fact:
+	// a refused token leaves nothing to query.
+	for i, block := range blocks {
+		for _, rule := range block.rules {
+			if rule.Validate() != nil {
+				debug := datalog.SymbolDebugger{SymbolTable: v.biscuit.symbols}
+				return nil, fmt.Errorf("%w: block %d: %s", ErrInvalidBlockRule, i, debug.Rule(rule))
+			}
+		}
+	}
 	rules := make([]datalog.Rule, len(v.rules))
 	for i, rule := range v.rules {
 		rules[i] = rule.convert(v.symbols)
+	}
+	for _, r := range rules {
+		if r.Validate() != nil {
+			debug := datalog.SymbolDebugger{SymbolTable: v.symbols}
+			return nil, fmt.Errorf("%w: authorizer: %s", ErrInvalidBlockRule, debug.Rule(r))
+		}
 	}
 
 	v.world.ResetRules()
@@ -308,6 +326,9 @@ func (v *authorizer) checkPasses(c datalog.Check, trusted datalog.TrustedOrigins
 }
 
 func (v *authorizer) Query(rule Rule) (FactSet, error) {
+	if err := rule.validate(); err != nil {
+		return nil, err
+	}
 	if _, err := v.load(); err != nil {
 		return nil, err
 	}

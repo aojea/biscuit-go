@@ -981,4 +981,118 @@ func TestAuthorizeStopsAtFirstMatch(t *testing.T) {
 	require.NoError(t, authorize([]int64{1, 0}, func(a Authorizer) {
 		a.AddPolicy(Policy{Kind: PolicyKindAllow, Queries: query})
 	}))
+
+	// A query whose head has a variable that the body does not bind cannot
+	// build a head fact and has no match. Only a token that no builder made
+	// has one.
+	unbound := []Rule{{
+		Head: Predicate{Name: "query", IDs: []Term{Variable("y")}},
+		Body: []Predicate{{Name: "value", IDs: []Term{Variable("k"), Variable("x")}}},
+	}}
+	require.ErrorContains(t, authorize([]int64{1}, func(a Authorizer) { a.AddCheck(Check{Queries: unbound}) }), "check if")
+	require.NoError(t, authorize([]int64{1}, func(a Authorizer) { a.AddPolicy(Policy{Kind: PolicyKindDeny, Queries: unbound}) }))
+}
+
+// A rule whose head has a variable that its body does not bind is unsafe
+// (SPECIFICATIONS.md, "Terminology") and cannot generate a fact. The builders
+// refuse it, and the authorizer refuses a token that has one even when the
+// rule matches nothing.
+func TestInvalidBlockRule(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+	invalid := Rule{
+		Head: Predicate{Name: "right", IDs: []Term{Variable("file"), Variable("op")}},
+		Body: []Predicate{{Name: "resource", IDs: []Term{Variable("file")}}},
+	}
+	valid := Rule{
+		Head: Predicate{Name: "right", IDs: []Term{Variable("file"), String("read")}},
+		Body: []Predicate{{Name: "resource", IDs: []Term{Variable("file")}}},
+	}
+
+	builder := NewBuilder(privateRoot)
+	require.ErrorIs(t, builder.AddAuthorityRule(invalid), ErrInvalidBlockRule)
+	require.NoError(t, builder.AddAuthorityRule(valid))
+	token, err := builder.Build()
+	require.NoError(t, err)
+
+	block := token.CreateBlock()
+	require.ErrorIs(t, block.AddRule(invalid), ErrInvalidBlockRule)
+	require.NoError(t, block.AddRule(valid))
+	token, err = token.Append(rand.Reader, block.Build())
+	require.NoError(t, err)
+
+	authorize := func() error {
+		a, err := token.AuthorizerFrom(RootKey(publicRoot))
+		require.NoError(t, err)
+		a.AddPolicy(DefaultAllowPolicy)
+		return a.Authorize()
+	}
+	require.NoError(t, authorize())
+
+	// Another implementation can make a token with such a rule: put one in
+	// the block. No fact matches its body.
+	symbols := token.symbols
+	token.blocks[0].rules = append(token.blocks[0].rules, datalog.Rule{
+		Head: datalog.Predicate{Name: symbols.Insert("right"), Terms: []datalog.Term{datalog.Variable(symbols.Insert("op"))}},
+		Body: []datalog.Predicate{{Name: symbols.Insert("resource"), Terms: []datalog.Term{datalog.Variable(symbols.Insert("file"))}}},
+	})
+	err = authorize()
+	require.ErrorIs(t, err, ErrInvalidBlockRule)
+	require.ErrorContains(t, err, "block 1: right($op) <- resource($file)")
+}
+
+// The rules are examined before the world gets a fact: a token that is
+// refused leaves nothing to query. A rule of the authorizer with such a head
+// is refused in the same way, also when it matches nothing, and a query too.
+func TestInvalidRuleIsRefusedBeforeLoad(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+	builder := NewBuilder(privateRoot)
+	require.NoError(t, builder.AddAuthorityFact(Fact{Predicate{Name: "resource", IDs: []Term{String("file1")}}}))
+	token, err := builder.Build()
+	require.NoError(t, err)
+
+	unbound := func(body string) Rule {
+		return Rule{
+			Head: Predicate{Name: "right", IDs: []Term{Variable("file"), Variable("op")}},
+			Body: []Predicate{{Name: body, IDs: []Term{Variable("file")}}},
+		}
+	}
+	resources := Rule{
+		Head: Predicate{Name: "query", IDs: []Term{Variable("file")}},
+		Body: []Predicate{{Name: "resource", IDs: []Term{Variable("file")}}},
+	}
+
+	for _, body := range []string{"resource", "nothing"} {
+		a, err := token.AuthorizerFrom(RootKey(publicRoot))
+		require.NoError(t, err)
+		a.AddRule(unbound(body))
+		a.AddPolicy(DefaultAllowPolicy)
+		err = a.Authorize()
+		require.ErrorIs(t, err, ErrInvalidBlockRule, body)
+		require.ErrorContains(t, err, "authorizer: right($file, $op) <- "+body+"($file)")
+		require.NotContains(t, a.PrintWorld(), "file1", body)
+		_, err = a.Query(resources)
+		require.ErrorIs(t, err, ErrInvalidBlockRule, body)
+	}
+
+	a, err := token.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	_, err = a.Query(unbound("resource"))
+	require.ErrorIs(t, err, ErrInvalidBlockRule)
+	facts, err := a.Query(resources)
+	require.NoError(t, err)
+	require.Len(t, facts, 1)
+
+	// A token of another implementation with such a rule, after a fact.
+	symbols := token.symbols
+	token.authority.rules = append(token.authority.rules, datalog.Rule{
+		Head: datalog.Predicate{Name: symbols.Insert("right"), Terms: []datalog.Term{datalog.Variable(symbols.Insert("op"))}},
+		Body: []datalog.Predicate{{Name: symbols.Insert("resource"), Terms: []datalog.Term{datalog.Variable(symbols.Insert("file"))}}},
+	})
+	a, err = token.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	a.AddPolicy(DefaultAllowPolicy)
+	require.ErrorIs(t, a.Authorize(), ErrInvalidBlockRule)
+	require.NotContains(t, a.PrintWorld(), "file1")
+	_, err = a.Query(resources)
+	require.ErrorIs(t, err, ErrInvalidBlockRule)
 }

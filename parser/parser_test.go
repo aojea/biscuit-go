@@ -588,6 +588,42 @@ func TestParseRule(t *testing.T) {
 	}
 }
 
+// A rule with a variable that no predicate of its body binds is unsafe
+// (SPECIFICATIONS.md, "Terminology") and is refused.
+func TestParseRuleUnboundVariable(t *testing.T) {
+	p := New()
+	for input, unbound := range map[string]string{
+		`right($file, $op) <- resource($file)`:                 "$op",
+		`right($a, $b, $a) <- resource(1)`:                     "$a, $b",
+		`right(1) <- true, $x`:                                 "$x",
+		`right($file) <- resource($file), $size > 10`:          "$size",
+		`right($file) <- resource($file), {1}.contains($size)`: "$size",
+	} {
+		_, err := p.Rule(input, nil)
+		require.ErrorIs(t, err, ErrUnboundVariable, input)
+		require.ErrorContains(t, err, ": "+unbound, input)
+
+		_, err = p.Block(input+";", nil)
+		require.ErrorIs(t, err, ErrUnboundVariable, input)
+		_, err = p.Authorizer(input+";", nil)
+		require.ErrorIs(t, err, ErrUnboundVariable, input)
+	}
+
+	for _, input := range []string{
+		`right($file, "read") <- resource($file), owner($user, $file), $user == "eve"`,
+	} {
+		_, err := p.Rule(input, nil)
+		require.NoError(t, err, input)
+	}
+
+	// A check or a policy is not examined: its expression fails when the
+	// authorizer evaluates it.
+	_, err := p.Check(`check if resource($file), $size > 10`, nil)
+	require.NoError(t, err)
+	_, err = p.Policy(`allow if resource($file), $size > 10`, nil)
+	require.NoError(t, err)
+}
+
 // A string has the escapes of biscuit-rust: \" \\ and \n. All other
 // characters stand for themselves, a new line also, and no other escape is
 // valid.

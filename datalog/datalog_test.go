@@ -732,6 +732,33 @@ func TestWorldQueryStopsAtFirstMatch(t *testing.T) {
 	require.Len(t, *facts, 2)
 }
 
+// A query whose head has a variable that the body does not bind cannot build
+// a head fact and has no match. Only a token that no builder made has such a
+// query.
+func TestWorldQueryMatchUnboundHead(t *testing.T) {
+	syms := &SymbolTable{}
+	value, query := syms.Insert("value"), syms.Insert("query")
+	w := NewWorld()
+	w.AddFact(testOrigin, Fact{Predicate{value, []Term{Integer(1)}}})
+	body := []Predicate{{value, []Term{Variable(0)}}}
+	bound := Rule{Head: Predicate{query, []Term{Variable(0)}}, Body: body}
+	unbound := Rule{Head: Predicate{query, []Term{Variable(1)}}, Body: body}
+
+	matched, err := w.QueryMatch(bound, testTrusted, syms)
+	require.NoError(t, err)
+	require.True(t, matched)
+	matched, err = w.QueryMatch(unbound, testTrusted, syms)
+	require.NoError(t, err)
+	require.False(t, matched)
+
+	// The expressions are evaluated all the same.
+	unbound.Expressions = []Expression{{
+		Value{Integer(1)}, Value{Integer(0)}, BinaryOp{Div{}}, Value{Integer(1)}, BinaryOp{Equal{}},
+	}}
+	_, err = w.QueryMatch(unbound, testTrusted, syms)
+	require.ErrorIs(t, err, ErrExprDivByZero)
+}
+
 // Query used to compare terms with ==, which panics on slice-backed terms.
 func TestWorldQueryBytesAndSetTerms(t *testing.T) {
 	w := NewWorld()

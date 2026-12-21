@@ -16,6 +16,9 @@ import (
 var (
 	ErrVariableInFact = errors.New("parser: a fact cannot contain any variables")
 	ErrVariableInSet  = errors.New("parser: a set cannot contain any variables")
+	// ErrUnboundVariable is returned for a rule that has a variable, in its
+	// head or in an expression, that no predicate of its body binds.
+	ErrUnboundVariable = errors.New("parser: the rule contains variables that are not bound by predicates in the rule's body")
 	// ErrNestingTooDeep is returned for a source with more levels of
 	// parentheses, brackets, braces and `!` than the parser accepts.
 	ErrNestingTooDeep = errors.New("parser: the source is nested too deep")

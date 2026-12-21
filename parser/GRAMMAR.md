@@ -102,7 +102,7 @@ A fact is a single predicate that does not contain any variables, e.g. `right("f
 # Rule
 
 A rule is formed from a head, a body, and a list of constraints.
-The head is a single predicate, the body is a list of predicates or constraints. Variables present in the head and in constraints must be introduced by predicates in the body.
+The head is a single predicate, the body is a list of predicates or constraints. Variables present in the head and in constraints must be introduced by predicates in the body: the parser refuses a rule that has another variable.
 
 It has the format: `Head <- (predicate, constraint)+`.
 
