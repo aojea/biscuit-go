@@ -5,6 +5,7 @@
 - Stop a check or a policy at its first match, make an expression that does not give a boolean an error, wrap the errors of expressions in `ErrExecution`, and give rules, checks, policies and queries one time limit (Antonio Ojea)
 - Refuse a rule whose head has a variable that its body does not bind (`ErrInvalidBlockRule`) (Antonio Ojea)
 - Check on `Unmarshal` the symbols that each block declares and uses, and keep duplicate facts in the builders (`ErrDuplicateFact` is no longer returned) (Antonio Ojea)
+- Add Datalog v3.1 `trusting` scopes (`authority`, `previous`, public keys) (Antonio Ojea)
 
 ## Breaking changes
 
@@ -18,6 +19,7 @@
 - `parser`: adopt Datalog v3.3 syntax (`{a, b}` sets, `{,}` empty set, `===` strict equality, string escapes limited to `\"`, `\\`, `\n`, `!` precedence between `+`/`-` and comparisons, `{0}`/`{true}` parsed as sets rather than parameters), remove exported AST types `Value`, `Set`, and `Parameter.Capture`, and escape only `\` and `"` in `String.String()` (Antonio Ojea)
 - Refuse rules whose head has an unbound variable (`ErrInvalidBlockRule` in builders and authorizer even when the rule matches nothing; `ErrUnboundVariable` in `parser`) (Antonio Ojea)
 - `Unmarshal` refuses blocks with overlapping, duplicate, or undefined symbols (`ErrSymbolTableOverlap`, `ErrMissingSymbols`); `ErrDuplicateFact` is deprecated and is no longer returned (Antonio Ojea)
+- Add `AddScope` to `Authorizer` and `BlockBuilder`, add `AddAuthorityScope` to `Builder`, and raise `MaxSchemaVersion` to `4` (`SerializePolicies` now writes version `4`, which `v2.2.3` cannot load) (Antonio Ojea)
 
 # `v2.2.3`
 

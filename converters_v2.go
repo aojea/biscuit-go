@@ -191,7 +191,7 @@ func protoIDToTokenIDV2(input *pb.Term) (*datalog.Term, error) {
 	return &id, nil
 }
 
-func tokenRuleToProtoRuleV2(input datalog.Rule) (*pb.Rule, error) {
+func tokenRuleToProtoRuleV2(input datalog.Rule, keys publicKeyTable) (*pb.Rule, error) {
 	pbBody := make([]*pb.Predicate, len(input.Body))
 	for i, p := range input.Body {
 		pred, err := tokenPredicateToProtoPredicateV2(p)
@@ -215,14 +215,20 @@ func tokenRuleToProtoRuleV2(input datalog.Rule) (*pb.Rule, error) {
 		return nil, err
 	}
 
+	pbScopes, err := tokenScopesToProtoScopes(input.Scopes, keys)
+	if err != nil {
+		return nil, err
+	}
+
 	return &pb.Rule{
 		Head:        pbHead,
 		Body:        pbBody,
 		Expressions: pbExpressions,
+		Scope:       pbScopes,
 	}, nil
 }
 
-func protoRuleToTokenRuleV2(input *pb.Rule) (*datalog.Rule, error) {
+func protoRuleToTokenRuleV2(input *pb.Rule, keys publicKeyTable) (*datalog.Rule, error) {
 	if input == nil {
 		return nil, errors.New("biscuit: nil proto RuleV2")
 	}
@@ -248,10 +254,17 @@ func protoRuleToTokenRuleV2(input *pb.Rule) (*datalog.Rule, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	scopes, err := protoScopesToTokenScopes(input.Scope, keys)
+	if err != nil {
+		return nil, err
+	}
+
 	return &datalog.Rule{
 		Head:        *head,
 		Body:        body,
 		Expressions: expressions,
+		Scopes:      scopes,
 	}, nil
 }
 
@@ -441,10 +454,10 @@ func protoExprBinaryToTokenExprBinary(op *pb.OpBinary) (datalog.BinaryOpFunc, er
 	return binaryOp, nil
 }
 
-func tokenCheckToProtoCheckV2(input datalog.Check) (*pb.Check, error) {
+func tokenCheckToProtoCheckV2(input datalog.Check, keys publicKeyTable) (*pb.Check, error) {
 	pbQueries := make([]*pb.Rule, len(input.Queries))
 	for i, query := range input.Queries {
-		q, err := tokenRuleToProtoRuleV2(query)
+		q, err := tokenRuleToProtoRuleV2(query, keys)
 		if err != nil {
 			return nil, err
 		}
@@ -456,20 +469,26 @@ func tokenCheckToProtoCheckV2(input datalog.Check) (*pb.Check, error) {
 	}, nil
 }
 
-func protoCheckToTokenCheckV2(input *pb.Check) (*datalog.Check, error) {
+func protoCheckToTokenCheckV2(input *pb.Check, keys publicKeyTable) (*datalog.Check, error) {
 	if input == nil {
 		return nil, errors.New("biscuit: nil proto CheckV2")
 	}
 	queries := make([]datalog.Rule, len(input.Queries))
 	for i, query := range input.Queries {
-		q, err := protoRuleToTokenRuleV2(query)
+		q, err := protoRuleToTokenRuleV2(query, keys)
 		if err != nil {
 			return nil, err
 		}
 		queries[i] = *q
 	}
 
-	return &datalog.Check{
+	check := &datalog.Check{
 		Queries: queries,
-	}, nil
+	}
+	switch input.GetKind() {
+	case pb.Check_One:
+	default:
+		return nil, fmt.Errorf("biscuit: unsupported check kind: %s", input.GetKind())
+	}
+	return check, nil
 }

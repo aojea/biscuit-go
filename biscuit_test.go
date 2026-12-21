@@ -268,6 +268,34 @@ func TestBiscuitRules(t *testing.T) {
 	verifyOwner(t, *b2, publicRoot, map[string]bool{"alice": true, "bob": false, "eve": false})
 }
 
+// Blocks that do not use v3.1 features keep version 3, and a v3 block
+// declaring a check kind is rejected.
+func TestBlockVersionFromContent(t *testing.T) {
+	_, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+	b, err := NewBuilder(privateRoot).Build()
+	require.NoError(t, err)
+	require.EqualValues(t, 3, b.authority.version)
+
+	kind := pb.Check_All
+	_, err = protoBlockToTokenBlock(&pb.Block{
+		Version: proto.Uint32(3),
+		Checks:  []*pb.Check{{Kind: &kind}},
+	}, nil)
+	require.ErrorContains(t, err, "block version 3 uses features of version 4")
+
+	_, err = protoBlockToTokenBlock(&pb.Block{
+		Version: proto.Uint32(3),
+		Scope:   []*pb.Scope{{Content: &pb.Scope_ScopeType_{ScopeType: pb.Scope_Previous}}},
+	}, nil)
+	require.ErrorContains(t, err, "block version 3 uses features of version 4")
+
+	_, err = protoBlockToTokenBlock(&pb.Block{
+		Version: proto.Uint32(4),
+		Scope:   []*pb.Scope{{Content: &pb.Scope_PublicKey{PublicKey: 0}}},
+	}, nil)
+	require.ErrorContains(t, err, "public key index 0 out of the key table")
+}
+
 // A check that compares two sets of byte arrays used to crash the authorizer.
 func TestBiscuitBytesSetEquality(t *testing.T) {
 	rng := rand.Reader

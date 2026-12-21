@@ -542,10 +542,10 @@ func TestRuleConvertV2(t *testing.T) {
 		},
 	}
 
-	pbRule, err := tokenRuleToProtoRuleV2(*in)
+	pbRule, err := tokenRuleToProtoRuleV2(*in, nil)
 	require.NoError(t, err)
 	require.Equal(t, expectedPbRule, pbRule)
-	out, err := protoRuleToTokenRuleV2(pbRule)
+	out, err := protoRuleToTokenRuleV2(pbRule, nil)
 	require.NoError(t, err)
 	require.Equal(t, in, out)
 }
@@ -749,17 +749,17 @@ func TestBlockConvertV2(t *testing.T) {
 		Version: proto.Uint32(version),
 	}
 
-	pbBlock, err := tokenBlockToProtoBlock(in)
+	pbBlock, err := tokenBlockToProtoBlock(in, nil)
 	require.NoError(t, err)
 	require.Equal(t, expectedPbBlock, pbBlock)
 
-	out, err := protoBlockToTokenBlock(pbBlock)
+	out, err := protoBlockToTokenBlock(pbBlock, nil)
 	require.NoError(t, err)
 	require.Equal(t, in, out)
 
 	version = uint32(MaxSchemaVersion + 1)
 	pbBlock.Version = proto.Uint32(version)
-	_, err = protoBlockToTokenBlock(pbBlock)
+	_, err = protoBlockToTokenBlock(pbBlock, nil)
 	require.Error(t, err)
 }
 
@@ -821,10 +821,10 @@ func TestUnmarshalRejectsMissingRequiredFields(t *testing.T) {
 // A string that is not valid UTF-8 is refused in blocks and saved policies,
 // matching biscuit-rust.
 func TestBlockConvertRefusesInvalidUTF8(t *testing.T) {
-	if _, err := protoBlockToTokenBlock(&pb.Block{Version: proto.Uint32(3), Symbols: []string{"abc", "a\xff"}}); err == nil || !strings.Contains(err.Error(), "a symbol is not valid UTF-8") {
+	if _, err := protoBlockToTokenBlock(&pb.Block{Version: proto.Uint32(3), Symbols: []string{"abc", "a\xff"}}, nil); err == nil || !strings.Contains(err.Error(), "a symbol is not valid UTF-8") {
 		t.Fatalf("protoBlockToTokenBlock(bad symbol) = %v, want invalid UTF-8 symbol error", err)
 	}
-	if _, err := protoBlockToTokenBlock(&pb.Block{Version: proto.Uint32(3), Context: proto.String("a\xff")}); err == nil || !strings.Contains(err.Error(), "the context is not valid UTF-8") {
+	if _, err := protoBlockToTokenBlock(&pb.Block{Version: proto.Uint32(3), Context: proto.String("a\xff")}, nil); err == nil || !strings.Contains(err.Error(), "the context is not valid UTF-8") {
 		t.Fatalf("protoBlockToTokenBlock(bad context) = %v, want invalid UTF-8 context error", err)
 	}
 
@@ -926,4 +926,34 @@ func TestBuildRefusesInvalidUTF8(t *testing.T) {
 	loader, err := token.AuthorizerFrom(RootKey(publicRoot))
 	require.NoError(t, err)
 	require.ErrorContains(t, loader.LoadPolicies(saved), "a symbol is not valid UTF-8")
+}
+
+// The kind of a check is a field of datalog v3.1: a block of version 3
+// that has it is refused, also when it is the default kind.
+func TestBlockConvertCheckKindNeedsV4(t *testing.T) {
+	block := func(version uint32, kind *pb.Check_Kind) *pb.Block {
+		return &pb.Block{
+			Version: proto.Uint32(version),
+			Checks: []*pb.Check{{
+				Kind:    kind,
+				Queries: []*pb.Rule{{Head: &pb.Predicate{Name: proto.Uint64(0)}}},
+			}},
+		}
+	}
+	for desc, tc := range map[string]struct {
+		block *pb.Block
+		valid bool
+	}{
+		"v3 without a check kind":        {block(3, nil), true},
+		"v3 with the default check kind": {block(3, pb.Check_One.Enum()), false},
+		"v4 with the default check kind": {block(4, pb.Check_One.Enum()), true},
+	} {
+		_, err := protoBlockToTokenBlock(tc.block, nil)
+		if tc.valid && err != nil {
+			t.Errorf("%s: protoBlockToTokenBlock() = %v, want no error", desc, err)
+		}
+		if !tc.valid && err == nil {
+			t.Errorf("%s: protoBlockToTokenBlock() = nil, want an error", desc)
+		}
+	}
 }

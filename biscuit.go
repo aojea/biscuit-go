@@ -25,11 +25,17 @@ type Biscuit struct {
 	blocks    []*Block
 	symbols   *datalog.SymbolTable
 	container *pb.Biscuit
+	// publicKeys is the key table of the token: the keys the scopes of its
+	// blocks refer to, in order of introduction.
+	publicKeys publicKeyTable
 }
 
 var (
 	// ErrSymbolTableOverlap is returned when multiple blocks declare the same symbols
 	ErrSymbolTableOverlap = errors.New("biscuit: symbol table overlap")
+	// ErrPublicKeyTableOverlap is returned when a block declares a scope public
+	// key that the token already has in its key table.
+	ErrPublicKeyTableOverlap = errors.New("biscuit: public key table overlap")
 	// ErrInvalidAuthorityIndex occurs when an authority block index is not 0
 	ErrInvalidAuthorityIndex = errors.New("biscuit: invalid authority index")
 	// ErrInvalidAuthorityFact occurs when an authority fact is an ambient fact
@@ -166,8 +172,12 @@ func newBiscuit(root crypto.Signer, baseSymbols *datalog.SymbolTable, authority 
 	}
 
 	symbols.Extend(authority.symbols)
+	publicKeys, err := publicKeyTable(nil).extend(authority.publicKeys...)
+	if err != nil {
+		return nil, err
+	}
 
-	protoAuthority, err := tokenBlockToProtoBlock(authority)
+	protoAuthority, err := tokenBlockToProtoBlock(authority, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +207,8 @@ func newBiscuit(root crypto.Signer, baseSymbols *datalog.SymbolTable, authority 
 		authority: authority,
 		symbols:   symbols,
 		container: container,
+
+		publicKeys: publicKeys,
 	}, nil
 }
 
@@ -209,7 +221,7 @@ func New(rng io.Reader, root ed25519.PrivateKey, baseSymbols *datalog.SymbolTabl
 }
 
 func (b *Biscuit) CreateBlock() BlockBuilder {
-	return NewBlockBuilder(b.symbols.Clone())
+	return newBlockBuilder(b.symbols.Clone(), b.publicKeys)
 }
 
 func (b *Biscuit) Append(rng io.Reader, block *Block) (*Biscuit, error) {
@@ -235,9 +247,13 @@ func (b *Biscuit) Append(rng io.Reader, block *Block) (*Biscuit, error) {
 
 	symbols := b.symbols.Clone()
 	symbols.Extend(block.symbols)
+	publicKeys, err := b.publicKeys.extend(block.publicKeys...)
+	if err != nil {
+		return nil, err
+	}
 
 	// serialize and sign the new block
-	protoBlock, err := tokenBlockToProtoBlock(block)
+	protoBlock, err := tokenBlockToProtoBlock(block, b.publicKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -276,6 +292,8 @@ func (b *Biscuit) Append(rng io.Reader, block *Block) (*Biscuit, error) {
 		blocks:    blocks,
 		symbols:   symbols,
 		container: container,
+
+		publicKeys: publicKeys,
 	}, nil
 }
 
@@ -322,6 +340,8 @@ func (b *Biscuit) Seal(rng io.Reader) (*Biscuit, error) {
 		blocks:    blocks,
 		symbols:   symbols,
 		container: container,
+
+		publicKeys: b.publicKeys,
 	}, nil
 }
 

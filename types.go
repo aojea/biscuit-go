@@ -6,6 +6,7 @@ package biscuit
 import (
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,8 +14,24 @@ import (
 	"github.com/eclipse-biscuit/biscuit-go/v2/datalog"
 )
 
+// Block versions this library accepts: 3 is datalog v3.0, 4 is datalog v3.1.
 const MinSchemaVersion uint32 = 3
-const MaxSchemaVersion uint32 = 3
+const MaxSchemaVersion uint32 = 4
+
+// Block versions, by the datalog release that introduced them.
+const (
+	blockVersion3_0 uint32 = 3
+	blockVersion3_1 uint32 = 4
+)
+
+// schemaVersion is the lowest block version able to carry the given content:
+// the version that a new block declares.
+func schemaVersion(scopes []datalog.Scope, rules []datalog.Rule, checks []datalog.Check) uint32 {
+	if hasScopes(scopes, rules, checks) {
+		return blockVersion3_1
+	}
+	return blockVersion3_0
+}
 
 // defaultSymbolTable predefines some symbols available in every implementation, to avoid
 // transmitting them with every token
@@ -30,6 +47,12 @@ type Block struct {
 	checks  []datalog.Check
 	context string
 	version uint32
+	// scopes is the block-level `trusting` clause, the default scope of
+	// the rules and checks of the block.
+	scopes []datalog.Scope
+	// publicKeys are the keys the scopes of this block add to the key
+	// table of the token.
+	publicKeys []datalog.PublicKey
 }
 
 // appendSymbols adds the symbols a block declares to table. The backing
@@ -179,11 +202,17 @@ func (b *Block) Code(symbols *datalog.SymbolTable) string {
 		checks[i] = debug.Check(c)
 	}
 
+	var scopes string
+	if len(b.scopes) > 0 {
+		scopes = strings.TrimPrefix(datalog.ScopesString(b.scopes), " ") + ";\n"
+	}
+
 	return fmt.Sprintf(`Block {
-		%v
+		%s%v
 		%s
 		%s
 	}`,
+		scopes,
 		strings.Join(facts, ";\n"),
 		strings.Join(rules, ";\n"),
 		strings.Join(checks, ";\n"),
@@ -241,6 +270,7 @@ type ParsedBlock struct {
 	Facts  FactSet
 	Rules  []Rule
 	Checks []Check
+	Scopes []Scope
 }
 
 type ParsedAuthorizer struct {
@@ -325,6 +355,8 @@ type Rule struct {
 	Head        Predicate
 	Body        []Predicate
 	Expressions []Expression
+	// Scopes is the `trusting` clause; empty means the scopes of the block.
+	Scopes []Scope
 }
 
 // validate returns ErrInvalidBlockRule if the head of the rule has a variable
@@ -363,6 +395,7 @@ func (r Rule) convert(symbols *datalog.SymbolTable) datalog.Rule {
 		Head:        r.Head.convert(symbols),
 		Body:        dlBody,
 		Expressions: dlExpressions,
+		Scopes:      slices.Clone(r.Scopes),
 	}
 }
 
@@ -394,6 +427,7 @@ func fromDatalogRule(symbols *datalog.SymbolTable, dlRule datalog.Rule) (*Rule, 
 		Head:        *head,
 		Body:        body,
 		Expressions: expressions,
+		Scopes:      slices.Clone(dlRule.Scopes),
 	}, nil
 }
 

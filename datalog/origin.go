@@ -77,8 +77,9 @@ func (o Origin) String() string {
 // from. A fact is visible when its whole origin is trusted.
 type TrustedOrigins Origin
 
-// DefaultTrustedOrigins is what a rule trusts: the authority block and the
-// authorizer. The rule's own block is added by the caller.
+// DefaultTrustedOrigins is what a rule trusts without an explicit scope: the
+// authority block and the authorizer. The rule's own block is added by the
+// caller.
 func DefaultTrustedOrigins() TrustedOrigins {
 	return TrustedOrigins(NewOrigin(0, AuthorizerBlockID))
 }

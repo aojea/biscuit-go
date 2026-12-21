@@ -33,6 +33,9 @@ type Authorizer interface {
 	AddRule(rule Rule)
 	AddCheck(check Check)
 	AddPolicy(policy Policy)
+	// AddScope sets the default scope of the authorizer's rules, checks
+	// and policies; see Scope.
+	AddScope(scope Scope)
 	Authorize() error
 	Query(rule Rule) (FactSet, error)
 	Biscuit() *Biscuit
@@ -51,11 +54,12 @@ type authorizer struct {
 
 	checks   []Check
 	policies []Policy
+	scopes   []Scope
 	// facts are the facts that were added to the authorizer, in order. The
 	// world has them too: this list is for the print of the world.
 	facts []Fact
 	// rules are the rules of the authorizer. They are put in the world each
-	// time it is run.
+	// time it is run, once the scopes they default to are known.
 	rules []Rule
 
 	dirty bool
@@ -107,6 +111,9 @@ func (v *authorizer) AddBlock(block ParsedBlock) {
 	for _, c := range block.Checks {
 		v.AddCheck(c)
 	}
+	for _, s := range block.Scopes {
+		v.AddScope(s)
+	}
 }
 
 func (v *authorizer) AddFact(fact Fact) {
@@ -116,6 +123,20 @@ func (v *authorizer) AddFact(fact Fact) {
 
 func (v *authorizer) AddRule(rule Rule) {
 	v.rules = append(v.rules, rule)
+}
+
+func (v *authorizer) AddScope(scope Scope) {
+	v.scopes = append(v.scopes, scope)
+}
+
+// authorizerTrustedOrigins is the default scope of the authorizer's rules,
+// checks and policies: its own scopes, or the authority block and itself.
+func (v *authorizer) authorizerTrustedOrigins() datalog.TrustedOrigins {
+	return v.trustedOrigins(v.scopes, datalog.DefaultTrustedOrigins(), datalog.AuthorizerBlockID)
+}
+
+func (v *authorizer) trustedOrigins(scopes []datalog.Scope, defaults datalog.TrustedOrigins, current datalog.BlockID) datalog.TrustedOrigins {
+	return datalog.TrustedOriginsFromScopes(scopes, defaults, current, nil)
 }
 
 func (v *authorizer) AddCheck(check Check) {
@@ -147,6 +168,10 @@ func runError(err error) error {
 // the origins that each block trusts. Authorize and Query run on the same
 // content: the rules of the token apply to a fact that is added between two
 // runs, and Query reads the token also before Authorize.
+//
+// The rules of the authorizer are put in the world here and not in AddRule:
+// the origins that a rule trusts depend on the scopes of the authorizer,
+// which may be added after the rule.
 func (v *authorizer) load() ([]datalog.TrustedOrigins, error) {
 	var blocks []*Block
 	if v.biscuit != nil && v.biscuit.authority != nil {
@@ -177,14 +202,15 @@ func (v *authorizer) load() ([]datalog.TrustedOrigins, error) {
 	}
 
 	v.world.ResetRules()
+	defaults := v.authorizerTrustedOrigins()
 	for _, r := range rules {
-		v.world.AddRule(datalog.AuthorizerBlockID, datalog.DefaultTrustedOrigins(), r)
+		v.world.AddRule(datalog.AuthorizerBlockID, v.trustedOrigins(r.Scopes, defaults, datalog.AuthorizerBlockID), r)
 	}
 
 	blockTrusted := make([]datalog.TrustedOrigins, len(blocks))
 	for i, block := range blocks {
 		blockID := datalog.BlockID(i)
-		blockTrusted[i] = datalog.DefaultTrustedOrigins().With(blockID)
+		blockTrusted[i] = v.trustedOrigins(block.scopes, datalog.DefaultTrustedOrigins(), blockID)
 		symbols := v.biscuit.symbols
 		for _, fact := range *block.facts {
 			f, err := fromDatalogFact(symbols, fact)
@@ -200,7 +226,7 @@ func (v *authorizer) load() ([]datalog.TrustedOrigins, error) {
 				return nil, fmt.Errorf("biscuit: verification failed: %s", err)
 			}
 			dlRule := r.convert(v.symbols)
-			v.world.AddRule(blockID, blockTrusted[i], dlRule)
+			v.world.AddRule(blockID, v.trustedOrigins(dlRule.Scopes, blockTrusted[i], blockID), dlRule)
 		}
 	}
 	return blockTrusted, nil
@@ -219,11 +245,11 @@ func (v *authorizer) Authorize() error {
 
 	var errs []error
 	debug := datalog.SymbolDebugger{SymbolTable: v.symbols}
-	authorizerTrusted := datalog.DefaultTrustedOrigins()
+	authorizerTrusted := v.authorizerTrustedOrigins()
 
 	for i, check := range v.checks {
 		c := check.convert(v.symbols)
-		successful, err := v.checkPasses(c, authorizerTrusted)
+		successful, err := v.checkPasses(c, datalog.AuthorizerBlockID, authorizerTrusted)
 		if err != nil {
 			return runError(err)
 		}
@@ -240,7 +266,7 @@ func (v *authorizer) Authorize() error {
 			}
 			c := ch.convert(v.symbols)
 
-			successful, err := v.checkPasses(c, blockTrusted[0])
+			successful, err := v.checkPasses(c, 0, blockTrusted[0])
 			if err != nil {
 				return runError(err)
 			}
@@ -258,7 +284,7 @@ func (v *authorizer) Authorize() error {
 		}
 		for _, query := range policy.Queries {
 			q := query.convert(v.symbols)
-			matched, err := v.world.QueryMatch(q, authorizerTrusted, v.symbols)
+			matched, err := v.world.QueryMatch(q, v.trustedOrigins(q.Scopes, authorizerTrusted, datalog.AuthorizerBlockID), v.symbols)
 			if err != nil {
 				return runError(err)
 			}
@@ -286,7 +312,7 @@ func (v *authorizer) Authorize() error {
 				}
 				c := ch.convert(v.symbols)
 
-				successful, err := v.checkPasses(c, blockTrusted[blockID])
+				successful, err := v.checkPasses(c, blockID, blockTrusted[blockID])
 				if err != nil {
 					return runError(err)
 				}
@@ -313,10 +339,12 @@ func (v *authorizer) Authorize() error {
 	}
 }
 
-// checkPasses evaluates the queries of a check: the check passes when one of
-// its queries does. Each query reads the facts of the trusted origins.
-func (v *authorizer) checkPasses(c datalog.Check, trusted datalog.TrustedOrigins) (bool, error) {
+// checkPasses evaluates the queries of a check from block blockID: the check
+// passes when one of its queries does. Each query reads the facts of its own
+// scopes, or of defaults.
+func (v *authorizer) checkPasses(c datalog.Check, blockID datalog.BlockID, defaults datalog.TrustedOrigins) (bool, error) {
 	for _, query := range c.Queries {
+		trusted := v.trustedOrigins(query.Scopes, defaults, blockID)
 		matched, err := v.world.QueryMatch(query, trusted, v.symbols)
 		if err != nil {
 			return false, err
@@ -340,10 +368,10 @@ func (v *authorizer) Query(rule Rule) (FactSet, error) {
 	}
 	v.dirty = true
 
-	// A query reads the authority block and the authorizer
+	// Without scopes a query reads the authority block and the authorizer
 	// (SPECIFICATIONS.md, "Scopes"); facts of later blocks are not visible.
 	q := rule.convert(v.symbols)
-	facts, err := v.world.QueryRule(q, datalog.AuthorizerBlockID, datalog.DefaultTrustedOrigins(), v.symbols)
+	facts, err := v.world.QueryRule(q, datalog.AuthorizerBlockID, v.trustedOrigins(q.Scopes, datalog.DefaultTrustedOrigins(), datalog.AuthorizerBlockID), v.symbols)
 	if err != nil {
 		return nil, runError(err)
 	}
@@ -394,6 +422,7 @@ func (v *authorizer) Reset() {
 	v.rules = nil
 	v.checks = []Check{}
 	v.policies = []Policy{}
+	v.scopes = nil
 	v.facts = nil
 	v.dirty = false
 }
@@ -405,7 +434,7 @@ func (v *authorizer) LoadPolicies(authorizerPolicies []byte) error {
 	}
 
 	switch pbPolicies.GetVersion() {
-	case 3:
+	case blockVersion3_0, blockVersion3_1:
 		return v.loadPoliciesV2(pbPolicies)
 	default:
 		return fmt.Errorf("verifier: unsupported policies version %d", pbPolicies.GetVersion())
@@ -438,7 +467,7 @@ func (v *authorizer) loadPoliciesV2(pbPolicies *pb.AuthorizerPolicies) error {
 
 	rules := make([]Rule, len(pbPolicies.Rules))
 	for i, pbRule := range pbPolicies.Rules {
-		dlRule, err := protoRuleToTokenRuleV2(pbRule)
+		dlRule, err := protoRuleToTokenRuleV2(pbRule, nil)
 		if err != nil {
 			return fmt.Errorf("verifier: load policies v1: failed to convert datalog rule: %w", err)
 		}
@@ -451,7 +480,7 @@ func (v *authorizer) loadPoliciesV2(pbPolicies *pb.AuthorizerPolicies) error {
 
 	checks := make([]Check, len(pbPolicies.Checks))
 	for i, pbCheck := range pbPolicies.Checks {
-		dlCheck, err := protoCheckToTokenCheckV2(pbCheck)
+		dlCheck, err := protoCheckToTokenCheckV2(pbCheck, nil)
 		if err != nil {
 			return fmt.Errorf("verifier: load policies v1: failed to convert datalog check: %w", err)
 		}
@@ -479,7 +508,7 @@ func (v *authorizer) loadPoliciesV2(pbPolicies *pb.AuthorizerPolicies) error {
 
 		policy.Queries = make([]Rule, len(pbPolicy.Queries))
 		for j, pbRule := range pbPolicy.Queries {
-			dlRule, err := protoRuleToTokenRuleV2(pbRule)
+			dlRule, err := protoRuleToTokenRuleV2(pbRule, nil)
 			if err != nil {
 				return fmt.Errorf("verifier: load policies v1: failed to convert datalog policy rule: %w", err)
 			}
@@ -506,7 +535,10 @@ func (v *authorizer) loadPoliciesV2(pbPolicies *pb.AuthorizerPolicies) error {
 }
 
 // SerializePolicies encodes the facts, rules, checks and policies added to
-// the authorizer.
+// the authorizer. The AuthorizerPolicies protobuf schema carries neither
+// authorizer-level scopes nor a public key table, so authorizer scopes are
+// not preserved and rules, checks or policies with a public-key trusting
+// clause return an error.
 func (v *authorizer) SerializePolicies() ([]byte, error) {
 	if v.dirty {
 		return nil, errors.New("verifier: can't serialize after world has been run")
@@ -536,7 +568,7 @@ func (v *authorizer) SerializePolicies() ([]byte, error) {
 
 	var protoRules []*pb.Rule
 	addRule := func(rule datalog.Rule) error {
-		protoRule, err := tokenRuleToProtoRuleV2(rule)
+		protoRule, err := tokenRuleToProtoRuleV2(rule, nil)
 		if err != nil {
 			return fmt.Errorf("verifier: failed to convert rule: %w", err)
 		}
@@ -551,7 +583,7 @@ func (v *authorizer) SerializePolicies() ([]byte, error) {
 
 	protoChecks := make([]*pb.Check, len(v.checks))
 	for i, check := range v.checks {
-		protoCheck, err := tokenCheckToProtoCheckV2(check.convert(symbols))
+		protoCheck, err := tokenCheckToProtoCheckV2(check.convert(symbols), nil)
 		if err != nil {
 			return nil, fmt.Errorf("verifier: failed to convert check: %w", err)
 		}
@@ -574,7 +606,7 @@ func (v *authorizer) SerializePolicies() ([]byte, error) {
 
 		protoPolicy.Queries = make([]*pb.Rule, len(policy.Queries))
 		for j, rule := range policy.Queries {
-			protoRule, err := tokenRuleToProtoRuleV2(rule.convert(symbols))
+			protoRule, err := tokenRuleToProtoRuleV2(rule.convert(symbols), nil)
 			if err != nil {
 				return nil, fmt.Errorf("verifier: failed to convert policy rule: %w", err)
 			}
