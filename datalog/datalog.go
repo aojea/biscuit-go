@@ -48,7 +48,21 @@ var (
 	_ Term = Set(nil)
 )
 
+// Set is a set of terms. NewSet makes it with each element once. The order
+// of the elements has no meaning: Equal does not depend on it, and a set
+// prints in the order of the text of its elements.
 type Set []Term
+
+// NewSet builds a set: an element given more than once is in the set once.
+func NewSet(elements ...Term) Set {
+	s := make(Set, 0, len(elements))
+	for _, e := range elements {
+		if !s.contains(e) {
+			s = append(s, e)
+		}
+	}
+	return s
+}
 
 func (Set) Type() TermType { return TermTypeSet }
 

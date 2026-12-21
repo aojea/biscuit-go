@@ -22,11 +22,143 @@ var defaultSymbolTable = &datalog.SymbolTable{}
 
 type Block struct {
 	symbols *datalog.SymbolTable
+	// facts are the facts of the block as the block has them, in order. A
+	// fact can be there more than once: the type is used as a list, and
+	// FactSet.Insert, which keeps each fact once, is not used on it.
 	facts   *datalog.FactSet
 	rules   []datalog.Rule
 	checks  []datalog.Check
 	context string
 	version uint32
+}
+
+// appendSymbols adds the symbols a block declares to table. The backing
+// array of table is not written to, the caller may share it.
+func appendSymbols(table, declared *datalog.SymbolTable) {
+	*table = append((*table)[:len(*table):len(*table)], *declared...)
+}
+
+// checkNewSymbols verifies that the block declares only symbols that are
+// new: not a default symbol, not a symbol of table (the symbols of the
+// blocks before it), and not one that it declares two times. An
+// implementation that does not add such a symbol again gives the symbols
+// after it another index than one that does, so the block would not mean
+// the same for both.
+func (b *Block) checkNewSymbols(table *datalog.SymbolTable) error {
+	known := make(map[string]struct{}, len(datalog.DEFAULT_SYMBOLS)+table.Len()+b.symbols.Len())
+	for _, s := range datalog.DEFAULT_SYMBOLS {
+		known[s] = struct{}{}
+	}
+	for _, s := range *table {
+		known[s] = struct{}{}
+	}
+	for _, s := range *b.symbols {
+		if _, ok := known[s]; ok {
+			return fmt.Errorf("%w: %q", ErrSymbolTableOverlap, s)
+		}
+		known[s] = struct{}{}
+	}
+	return nil
+}
+
+// checkSymbols verifies that the block only refers to symbols of the table
+// given: the default symbols, those of the blocks before it and its own. A
+// symbol that only a later block defines is refused, or that block would
+// decide what this one means.
+func (b *Block) checkSymbols(symbols *datalog.SymbolTable) error {
+	c := symbolChecker{symbols}
+	for _, f := range *b.facts {
+		if err := c.predicate(f.Predicate); err != nil {
+			return err
+		}
+	}
+	for _, r := range b.rules {
+		if err := c.rule(r); err != nil {
+			return err
+		}
+	}
+	for _, check := range b.checks {
+		for _, q := range check.Queries {
+			if err := c.rule(q); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// symbolChecker walks the content of a block looking for a reference to a
+// symbol its table does not have: the name of a predicate or of a variable,
+// or a string.
+type symbolChecker struct {
+	symbols *datalog.SymbolTable
+}
+
+func (c symbolChecker) symbol(index uint64) error {
+	known := index < uint64(len(datalog.DEFAULT_SYMBOLS))
+	if index >= uint64(datalog.OFFSET) {
+		known = index-uint64(datalog.OFFSET) < uint64(c.symbols.Len())
+	}
+	if !known {
+		return fmt.Errorf("%w: unknown symbol %d", ErrMissingSymbols, index)
+	}
+	return nil
+}
+
+func (c symbolChecker) rule(r datalog.Rule) error {
+	if err := c.predicate(r.Head); err != nil {
+		return err
+	}
+	for _, p := range r.Body {
+		if err := c.predicate(p); err != nil {
+			return err
+		}
+	}
+	for _, e := range r.Expressions {
+		if err := c.expression(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c symbolChecker) predicate(p datalog.Predicate) error {
+	if err := c.symbol(uint64(p.Name)); err != nil {
+		return err
+	}
+	return c.terms(p.Terms...)
+}
+
+func (c symbolChecker) terms(terms ...datalog.Term) error {
+	for _, t := range terms {
+		var err error
+		switch t := t.(type) {
+		case datalog.String:
+			err = c.symbol(uint64(t))
+		case datalog.Variable:
+			err = c.symbol(uint64(t))
+		case datalog.Set:
+			err = c.terms(t...)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c symbolChecker) expression(e datalog.Expression) error {
+	for _, op := range e {
+		var err error
+		switch op := op.(type) {
+		case datalog.Value:
+			err = c.terms(op.ID)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *Block) Code(symbols *datalog.SymbolTable) string {
@@ -610,12 +742,13 @@ func (b Bool) String() string { return fmt.Sprintf("%t", b) }
 type Set []Term
 
 func (a Set) Type() TermType { return TermTypeSet }
+
 func (a Set) convert(symbols *datalog.SymbolTable) datalog.Term {
 	datalogSet := make(datalog.Set, 0, len(a))
 	for _, e := range a {
 		datalogSet = append(datalogSet, e.convert(symbols))
 	}
-	return datalogSet
+	return datalog.NewSet(datalogSet...)
 }
 func (a Set) String() string {
 	if len(a) == 0 {

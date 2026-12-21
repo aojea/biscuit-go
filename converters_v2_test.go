@@ -890,3 +890,40 @@ func TestBlockConvertRefusesInvalidUTF8(t *testing.T) {
 		t.Fatalf("LoadPolicies(bad symbol) = %v, want invalid UTF-8 symbol error", err)
 	}
 }
+
+// The builders refuse the strings that Unmarshal refuses, so that the
+// tokens that they make can be read. The same for the saved policies.
+func TestBuildRefusesInvalidUTF8(t *testing.T) {
+	publicRoot, privateRoot, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	invalid := Fact{Predicate{Name: "right", IDs: []Term{String("a\xff")}}}
+
+	builder := NewBuilder(privateRoot)
+	require.NoError(t, builder.AddAuthorityFact(invalid))
+	_, err = builder.Build()
+	require.ErrorContains(t, err, "a symbol is not valid UTF-8")
+
+	builder = NewBuilder(privateRoot)
+	builder.SetContext("\xff")
+	_, err = builder.Build()
+	require.ErrorContains(t, err, "the context is not valid UTF-8")
+
+	token, err := NewBuilder(privateRoot).Build()
+	require.NoError(t, err)
+	block := token.CreateBlock()
+	require.NoError(t, block.AddFact(invalid))
+	_, err = token.Append(rand.Reader, block.Build())
+	require.ErrorContains(t, err, "a symbol is not valid UTF-8")
+
+	saver, err := token.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	saver.AddFact(invalid)
+	_, err = saver.SerializePolicies()
+	require.ErrorContains(t, err, "a symbol is not valid UTF-8")
+
+	saved, err := proto.Marshal(&pb.AuthorizerPolicies{Version: proto.Uint32(3), Symbols: []string{"a\xff"}})
+	require.NoError(t, err)
+	loader, err := token.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	require.ErrorContains(t, loader.LoadPolicies(saved), "a symbol is not valid UTF-8")
+}

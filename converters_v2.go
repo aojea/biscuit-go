@@ -139,6 +139,10 @@ func tokenIDToProtoIDV2(input datalog.Term) (*pb.Term, error) {
 	return pbId, nil
 }
 
+// The protobuf library does not check the required fields of a message that
+// is the member of a oneof, or of the messages below it: a term and an
+// operation can come without them. The conversions below refuse such a
+// message.
 func protoIDToTokenIDV2(input *pb.Term) (*datalog.Term, error) {
 	var id datalog.Term
 	switch input.GetContent().(type) {
@@ -178,7 +182,8 @@ func protoIDToTokenIDV2(input *pb.Term) (*datalog.Term, error) {
 			}
 			datalogSet = append(datalogSet, *datalogElt)
 		}
-		id = datalogSet
+		// A set has each element once, whatever the token has.
+		id = datalog.NewSet(datalogSet...)
 	default:
 		return nil, fmt.Errorf("biscuit: failed to convert proto ID to token ID: unsupported id type: %T", input.GetContent())
 	}

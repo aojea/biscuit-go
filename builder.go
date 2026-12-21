@@ -16,6 +16,10 @@ import (
 )
 
 var (
+	// ErrDuplicateFact is not returned: a block can have the same fact more
+	// than once.
+	//
+	// Deprecated: the builders do not return this error.
 	ErrDuplicateFact     = errors.New("biscuit: fact already exists")
 	ErrInvalidBlockIndex = errors.New("biscuit: invalid block index")
 )
@@ -110,9 +114,7 @@ func (b *builderOptions) AddBlock(block ParsedBlock) error {
 
 func (b *builderOptions) AddAuthorityFact(fact Fact) error {
 	dlFact := fact.convert(b.symbols)
-	if !b.facts.Insert(dlFact) {
-		return ErrDuplicateFact
-	}
+	*b.facts = append(*b.facts, dlFact)
 
 	return nil
 }
@@ -198,7 +200,13 @@ func (u *Unmarshaler) Unmarshal(serialized []byte) (*Biscuit, error) {
 		return nil, err
 	}
 
-	symbols.Extend(authority.symbols)
+	if err := authority.checkNewSymbols(symbols); err != nil {
+		return nil, err
+	}
+	appendSymbols(symbols, authority.symbols)
+	if err := authority.checkSymbols(symbols); err != nil {
+		return nil, err
+	}
 
 	signedBy := container.Authority.GetNextKey()
 	blocks := make([]*Block, len(container.Blocks))
@@ -212,12 +220,21 @@ func (u *Unmarshaler) Unmarshal(serialized []byte) (*Biscuit, error) {
 			return nil, err
 		}
 
+		if sb.ExternalSignature != nil {
+			return nil, errors.New("biscuit: third-party blocks are not supported")
+		}
 		block, err := protoBlockToTokenBlock(pbBlock)
 		if err != nil {
 			return nil, err
 		}
 		blocks[i] = block
-		symbols.Extend(blocks[i].symbols)
+		if err := block.checkNewSymbols(symbols); err != nil {
+			return nil, err
+		}
+		appendSymbols(symbols, block.symbols)
+		if err := block.checkSymbols(symbols); err != nil {
+			return nil, err
+		}
 		signedBy = sb.GetNextKey()
 	}
 
@@ -309,9 +326,7 @@ func (b *blockBuilder) AddBlock(block ParsedBlock) error {
 
 func (b *blockBuilder) AddFact(fact Fact) error {
 	dlFact := fact.convert(b.symbols)
-	if !b.facts.Insert(dlFact) {
-		return ErrDuplicateFact
-	}
+	*b.facts = append(*b.facts, dlFact)
 
 	return nil
 }

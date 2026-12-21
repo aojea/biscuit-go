@@ -4,6 +4,7 @@
 - Track the origin of each fact in `datalog.World` (Antonio Ojea)
 - Stop a check or a policy at its first match, make an expression that does not give a boolean an error, wrap the errors of expressions in `ErrExecution`, and give rules, checks, policies and queries one time limit (Antonio Ojea)
 - Refuse a rule whose head has a variable that its body does not bind (`ErrInvalidBlockRule`) (Antonio Ojea)
+- Check on `Unmarshal` the symbols that each block declares and uses, and keep duplicate facts in the builders (`ErrDuplicateFact` is no longer returned) (Antonio Ojea)
 
 ## Breaking changes
 
@@ -16,6 +17,7 @@
 - Expression errors in checks or policies (overflow, division by zero, type mismatch, non-boolean expression) now stop authorization with `ErrExecution` instead of counting as a non-match; an invalid regular expression in `.matches()` now returns `false` instead of an error (Antonio Ojea)
 - `parser`: adopt Datalog v3.3 syntax (`{a, b}` sets, `{,}` empty set, `===` strict equality, string escapes limited to `\"`, `\\`, `\n`, `!` precedence between `+`/`-` and comparisons, `{0}`/`{true}` parsed as sets rather than parameters), remove exported AST types `Value`, `Set`, and `Parameter.Capture`, and escape only `\` and `"` in `String.String()` (Antonio Ojea)
 - Refuse rules whose head has an unbound variable (`ErrInvalidBlockRule` in builders and authorizer even when the rule matches nothing; `ErrUnboundVariable` in `parser`) (Antonio Ojea)
+- `Unmarshal` refuses blocks with overlapping, duplicate, or undefined symbols (`ErrSymbolTableOverlap`, `ErrMissingSymbols`); `ErrDuplicateFact` is deprecated and is no longer returned (Antonio Ojea)
 
 # `v2.2.3`
 
