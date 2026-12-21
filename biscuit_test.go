@@ -872,3 +872,113 @@ func TestBuilderBuildDoesNotMutate(t *testing.T) {
 		}
 	}
 }
+
+// An expression that cannot be evaluated stops authorization with an
+// execution error instead of counting as a failed check.
+func TestAuthorizeExecutionError(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+
+	overflow := Check{Queries: []Rule{{
+		Head:        Predicate{Name: "overflow"},
+		Expressions: []Expression{{Value{Integer(9223372036854775807)}, Value{Integer(1)}, BinaryAdd, Value{Integer(0)}, BinaryEqual}},
+	}}}
+
+	builder := NewBuilder(privateRoot)
+	require.NoError(t, builder.AddAuthorityCheck(overflow))
+	b, err := builder.Build()
+	require.NoError(t, err)
+
+	ab, err := b.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	ab.AddPolicy(DefaultAllowPolicy)
+	err = ab.Authorize()
+	require.ErrorIs(t, err, ErrExecution)
+	require.ErrorIs(t, err, datalog.ErrInt64Overflow)
+
+	// The same from an authorizer check and from a policy, on a token
+	// without checks of its own.
+	plain, err := NewBuilder(privateRoot).Build()
+	require.NoError(t, err)
+
+	ab, err = plain.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	ab.AddCheck(overflow)
+	ab.AddPolicy(DefaultAllowPolicy)
+	require.ErrorIs(t, ab.Authorize(), ErrExecution)
+
+	ab, err = plain.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	ab.AddPolicy(Policy{Kind: PolicyKindAllow, Queries: overflow.Queries})
+	require.ErrorIs(t, ab.Authorize(), ErrExecution)
+
+	// The same from a rule, in Authorize and in Query.
+	rule := Rule{
+		Head:        Predicate{Name: "derived", IDs: []Term{Variable("x")}},
+		Body:        []Predicate{{Name: "value", IDs: []Term{Variable("x")}}},
+		Expressions: []Expression{{Value{Variable("x")}, Value{Integer(9223372036854775807)}, BinaryAdd, Value{Integer(0)}, BinaryGreaterThan}},
+	}
+	for _, run := range []func(Authorizer) error{
+		func(a Authorizer) error { return a.Authorize() },
+		func(a Authorizer) error { _, err := a.Query(rule); return err },
+	} {
+		ab, err = plain.AuthorizerFrom(RootKey(publicRoot))
+		require.NoError(t, err)
+		ab.AddFact(Fact{Predicate{Name: "value", IDs: []Term{Integer(1)}}})
+		ab.AddRule(rule)
+		ab.AddPolicy(DefaultAllowPolicy)
+		err = run(ab)
+		require.ErrorIs(t, err, ErrExecution)
+		require.ErrorIs(t, err, datalog.ErrInt64Overflow)
+	}
+
+	// An expression that does not evaluate to a boolean is an execution
+	// error as well, and not a check that fails.
+	notBool := []Rule{{Head: Predicate{Name: "query"}, Expressions: []Expression{{Value{Integer(1)}}}}}
+	for _, add := range []func(Authorizer){
+		func(a Authorizer) { a.AddCheck(Check{Queries: notBool}) },
+		func(a Authorizer) { a.AddPolicy(Policy{Kind: PolicyKindDeny, Queries: notBool}) },
+	} {
+		ab, err = plain.AuthorizerFrom(RootKey(publicRoot))
+		require.NoError(t, err)
+		add(ab)
+		ab.AddPolicy(DefaultAllowPolicy)
+		err = ab.Authorize()
+		require.ErrorIs(t, err, ErrExecution)
+		require.ErrorIs(t, err, datalog.ErrNotBool)
+	}
+}
+
+// A check and a policy stop at their first match: an expression that would
+// fail on a fact after it is not evaluated.
+func TestAuthorizeStopsAtFirstMatch(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+	token, err := NewBuilder(privateRoot).Build()
+	require.NoError(t, err)
+
+	// value($k, $x), 10 / $x > 4
+	query := []Rule{{
+		Head: Predicate{Name: "query"},
+		Body: []Predicate{{Name: "value", IDs: []Term{Variable("k"), Variable("x")}}},
+		Expressions: []Expression{{
+			Value{Integer(10)}, Value{Variable("x")}, BinaryDiv, Value{Integer(4)}, BinaryGreaterThan,
+		}},
+	}}
+	// The values are read in the order given.
+	authorize := func(values []int64, add func(Authorizer)) error {
+		ab, err := token.AuthorizerFrom(RootKey(publicRoot))
+		require.NoError(t, err)
+		for i := range values {
+			ab.AddFact(Fact{Predicate{Name: "value", IDs: []Term{Integer(i), Integer(values[i])}}})
+		}
+		add(ab)
+		ab.AddPolicy(DefaultAllowPolicy)
+		return ab.Authorize()
+	}
+	check := func(a Authorizer) { a.AddCheck(Check{Queries: query}) }
+
+	require.NoError(t, authorize([]int64{1, 0}, check))
+	require.ErrorIs(t, authorize([]int64{0, 1}, check), datalog.ErrExprDivByZero)
+	require.NoError(t, authorize([]int64{1, 0}, func(a Authorizer) {
+		a.AddPolicy(Policy{Kind: PolicyKindAllow, Queries: query})
+	}))
+}

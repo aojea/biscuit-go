@@ -683,6 +683,55 @@ func TestWorldFactsWithBytesSets(t *testing.T) {
 	require.True(t, expected.Equal(have), "have: %v", SymbolDebugger{syms}.FactSet(have))
 }
 
+// A check and a policy need one match: the facts after the first match are
+// not read, so an expression that fails on one of them does not stop the
+// authorization. A query and a rule read all the facts.
+func TestWorldQueryStopsAtFirstMatch(t *testing.T) {
+	syms := &SymbolTable{}
+	value := syms.Insert("value")
+	// value($k, $x), 10 / $x > 4: true for 1 and 2, false for 5, an error
+	// for 0.
+	rule := Rule{
+		Head: Predicate{syms.Insert("ok"), []Term{Variable(0)}},
+		Body: []Predicate{{value, []Term{Variable(1), Variable(0)}}},
+		Expressions: []Expression{{
+			Value{Integer(10)}, Value{Variable(0)}, BinaryOp{Div{}},
+			Value{Integer(4)}, BinaryOp{GreaterThan{}},
+		}},
+	}
+	// The values are read in the order given.
+	world := func(values ...Integer) *World {
+		w := NewWorld()
+		for i := range values {
+			w.AddFact(testOrigin, Fact{Predicate{value, []Term{Integer(i), values[i]}}})
+		}
+		return w
+	}
+
+	matched, err := world(1, 0).QueryMatch(rule, testTrusted, syms)
+	require.NoError(t, err)
+	require.True(t, matched)
+	_, err = world(0, 1).QueryMatch(rule, testTrusted, syms)
+	require.ErrorIs(t, err, ErrExprDivByZero)
+	matched, err = world(5).QueryMatch(rule, testTrusted, syms)
+	require.NoError(t, err)
+	require.False(t, matched)
+
+	// A fact of the authority block is read before a fact of the authorizer.
+	origins := NewWorld()
+	origins.AddFact(NewOrigin(AuthorizerBlockID), Fact{Predicate{value, []Term{Integer(0), Integer(0)}}})
+	origins.AddFact(testOrigin, Fact{Predicate{value, []Term{Integer(1), Integer(1)}}})
+	matched, err = origins.QueryMatch(rule, testTrusted, syms)
+	require.NoError(t, err)
+	require.True(t, matched)
+
+	_, err = world(1, 0).QueryRule(rule, 0, testTrusted, syms)
+	require.ErrorIs(t, err, ErrExprDivByZero)
+	facts, err := world(1, 5, 2).QueryRule(rule, 0, testTrusted, syms)
+	require.NoError(t, err)
+	require.Len(t, *facts, 2)
+}
+
 // Query used to compare terms with ==, which panics on slice-backed terms.
 func TestWorldQueryBytesAndSetTerms(t *testing.T) {
 	w := NewWorld()
@@ -769,9 +818,37 @@ func TestExpressionStringIsTemporary(t *testing.T) {
 	if got := mustQueryRule(t, w, rule, syms); len(*got) != 2 {
 		t.Fatalf("QueryRule() len = %d, want 2", len(*got))
 	}
+	if matched, err := w.QueryMatch(rule, testTrusted, syms); err != nil || !matched {
+		t.Fatalf("QueryMatch() = %v, %v, want true", matched, err)
+	}
 	if !slices.Equal(before, *syms) {
 		t.Fatalf("symbol table mutated: got %v, want %v", *syms, before)
 	}
+}
+
+// An expression of a rule that does not evaluate to a boolean is an error
+// (SPECIFICATIONS.md, "Execution"), not a non-match.
+func TestWorldExpressionNotBool(t *testing.T) {
+	syms := &SymbolTable{}
+	rule := Rule{
+		Head:        Predicate{syms.Insert("ok"), nil},
+		Expressions: []Expression{{Value{Integer(1)}, Value{Integer(1)}, BinaryOp{Add{}}}},
+	}
+	w := NewWorld()
+
+	_, err := w.QueryMatch(rule, testTrusted, syms)
+	require.ErrorIs(t, err, ErrNotBool)
+	_, err = w.QueryRule(rule, 0, testTrusted, syms)
+	require.ErrorIs(t, err, ErrNotBool)
+
+	w.AddRule(0, testTrusted, rule)
+	require.ErrorIs(t, w.Run(syms), ErrNotBool)
+
+	// An expression after one that is false is not evaluated.
+	rule.Expressions = append([]Expression{{Value{Bool(false)}}}, rule.Expressions...)
+	matched, err := NewWorld().QueryMatch(rule, testTrusted, syms)
+	require.NoError(t, err)
+	require.False(t, matched)
 }
 
 func TestWorldRunLimits(t *testing.T) {
@@ -911,6 +988,69 @@ func TestWorldRunTimeoutMidRun(t *testing.T) {
 	require.ErrorIs(t, w.Run(syms), ErrWorldRunLimitTimeout)
 	// Exposes a race condition under -race if Run left a goroutine still writing facts.
 	_ = len(w.Facts())
+}
+
+// The rules, the checks and the policies of an authorization share one time
+// limit: QueryMatch has the time that is left of the last Run. Without it a
+// check with a join, which a block of a token can have, has no limit.
+func TestWorldQueryMatchTimeLimit(t *testing.T) {
+	syms := &SymbolTable{}
+	// a($x), b($x), c($x) has no match: the join reads each combination of
+	// the facts.
+	const n = 20
+	join := Rule{Head: Predicate{syms.Insert("q"), nil}}
+	w := NewWorld()
+	for i, name := range []String{syms.Insert("a"), syms.Insert("b"), syms.Insert("c")} {
+		join.Body = append(join.Body, Predicate{name, []Term{Variable(0)}})
+		for j := range n {
+			w.AddFact(testOrigin, Fact{Predicate{name, []Term{Integer(i*n + j)}}})
+		}
+	}
+	start := time.Unix(0, 0)
+	polls := 0
+	// expireAfter makes the clock go past the time limit after n readings.
+	expireAfter := func(n int) {
+		polls = 0
+		w.clock = func() time.Time {
+			if polls++; polls > n {
+				return start.Add(time.Hour)
+			}
+			return start
+		}
+	}
+
+	// A world that was not run has no time limit.
+	expireAfter(0)
+	matched, err := w.QueryMatch(join, testTrusted, syms)
+	require.NoError(t, err)
+	require.False(t, matched)
+
+	// The time limit starts with Run. The join reads the clock as it does
+	// work.
+	w.clock = func() time.Time { return start }
+	require.NoError(t, w.Run(syms))
+	expireAfter(2)
+	_, err = w.QueryMatch(join, testTrusted, syms)
+	require.ErrorIs(t, err, ErrWorldRunLimitTimeout)
+	require.Equal(t, 3, polls)
+
+	// A query that does little work does not read the clock: a moment in
+	// which the process does not run must not fail a small authorization.
+	expireAfter(0)
+	small := Rule{Head: join.Head, Body: []Predicate{{join.Body[0].Name, []Term{Integer(0)}}}}
+	matched, err = w.QueryMatch(small, testTrusted, syms)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.Equal(t, 0, polls)
+	_, err = w.QueryMatch(join, testTrusted, syms)
+	require.ErrorIs(t, err, ErrWorldRunLimitTimeout)
+	require.Equal(t, 1, polls)
+
+	// With time left, the query reads all the combinations.
+	w.clock = func() time.Time { return start }
+	matched, err = w.QueryMatch(join, testTrusted, syms)
+	require.NoError(t, err)
+	require.False(t, matched)
 }
 
 // A timeout must leave the world exactly as some completed iteration left it,

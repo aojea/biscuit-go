@@ -103,6 +103,11 @@ e.g. `right($file, "read") <- resource($file), owner($user, $file), $user == "us
 
 A check starts with `check if`, followed by one or more rule bodies, separated with ` or `.
 
+A check and a policy stop at their first match:
+the facts after it are not read. The order in which the facts are read is not
+specified. An expression that does not give a boolean is an execution error, and not a match that
+fails.
+
 # Policy
 
 A policy starts with either `allow if` or `deny if`, followed by one or more rule bodies, separated with ` or `.

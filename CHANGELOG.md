@@ -2,6 +2,7 @@
 
 - Add ECDSA `secp256r1` (P-256) key support, signature payload version 1, `NewBuilderWithSigner` (supporting `crypto.Signer` and `crypto.MessageSigner`), and `RootKeyProvider` / `RootKey` / `RootKeysByID` / `Biscuit.AuthorizerFrom` using the Go 1.25 standard library `crypto` packages (Antonio Ojea)
 - Track the origin of each fact in `datalog.World` (Antonio Ojea)
+- Stop a check or a policy at its first match, make an expression that does not give a boolean an error, wrap the errors of expressions in `ErrExecution`, and give rules, checks, policies and queries one time limit (Antonio Ojea)
 
 ## Breaking changes
 
@@ -11,6 +12,7 @@
 - The run limits of an authorization (`datalog.WithMaxFacts`, `WithMaxIterations`, `WithMaxDuration`) apply to the whole token. Before, each block after the authority block was run with limits of its own, so a token with `n` blocks could use `n` times each limit (Antonio Ojea)
 - `Authorizer.Reset()` now clears all authorizer facts and derived facts even after a successful `Authorize()` (before, `Authorize()` overwrote the base world so facts persisted across `Reset()`) (Antonio Ojea)
 - `Authorizer.PrintWorld()` uses the Datalog origin layout (`// Facts:` / `// origin: [...]`) across all blocks and keeps rules after `Authorize()` (Antonio Ojea)
+- Expression errors in checks or policies (overflow, division by zero, type mismatch, non-boolean expression) now stop authorization with `ErrExecution` instead of counting as a non-match; an invalid regular expression in `.matches()` now returns `false` instead of an error (Antonio Ojea)
 
 # `v2.2.3`
 

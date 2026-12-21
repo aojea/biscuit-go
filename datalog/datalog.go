@@ -375,6 +375,9 @@ func WithMaxIterations(maxIterations int) WorldOption {
 	}
 }
 
+// WithMaxDuration sets the time limit of Run. QueryRule and QueryMatch have
+// the time that is left of the last Run: the rules, queries, checks and
+// policies share one time limit. The limit stops a join.
 func WithMaxDuration(maxDuration time.Duration) WorldOption {
 	return func(w *World) {
 		w.runLimits.maxDuration = maxDuration
@@ -406,7 +409,7 @@ type World struct {
 	rules []scopedRule
 
 	runLimits runLimits
-	// deadline is the time limit of the last Run, which QueryRule
+	// deadline is the time limit of the last Run, which QueryMatch
 	// shares. timed is false until the world is run.
 	deadline time.Time
 	timed    bool
@@ -527,6 +530,9 @@ func (w *World) now() time.Time {
 // The limits on the iterations and on the facts apply to an iteration that
 // generated facts, as in biscuit-rust: a world that is already complete is
 // not an error, however many facts it has.
+//
+// The time limit starts here. QueryRule and QueryMatch, which the
+// authorizer calls after Run, have the time that is left of it.
 func (w *World) Run(syms *SymbolTable) error {
 	deadline := w.now().Add(w.runLimits.maxDuration)
 	w.deadline = deadline
@@ -608,6 +614,34 @@ func (w *World) QueryRule(rule Rule, blockID BlockID, trusted TrustedOrigins, sy
 		return nil, err
 	}
 	return newFacts, nil
+}
+
+// QueryMatch reports whether the rule has a match in the facts of the
+// trusted origins: its body matches and its expressions hold. It stops at
+// the first match, as the specification asks for the queries of a check or
+// a policy: the facts after it are not read, so an expression that would
+// fail on one of them does not. The specification does not give the order
+// in which the facts are read: here it is by origin, then the order in
+// which they were added.
+//
+// After a Run, the query has the time that is left of the time limit of
+// that Run: it returns ErrWorldRunLimitTimeout when its join is still at
+// work after it. A world that was not run has no time limit.
+func (w *World) QueryMatch(rule Rule, trusted TrustedOrigins, syms *SymbolTable) (bool, error) {
+	found := false
+	budget := w.queryBudget()
+	err := combine(rule.variables(), rule.Body, w.visibleFacts(trusted), budget, func(res match) (bool, error) {
+		ok, err := holds(rule.Expressions, res.vars, syms)
+		if err != nil {
+			return false, err
+		}
+		found = ok
+		return !found, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return found, nil
 }
 
 // queryBudget returns the time that a query of a check or a policy has: what
@@ -781,8 +815,13 @@ func combine(
 	}
 }
 
+// ErrNotBool is returned when an expression of a rule, a check or a policy
+// evaluates to a term that is not a boolean.
+var ErrNotBool = errors.New("datalog: expression does not evaluate to a boolean")
+
 // holds evaluates the expressions of a rule for one binding, in order, up to
-// the first one that is not true.
+// the first one that is false. An expression that does not evaluate to a
+// boolean is an error (SPECIFICATIONS.md, "Execution"), not a non-match.
 //
 // A string that an expression makes, with +, gets a symbol for this binding
 // only: the table of the world does not grow with each result.
@@ -796,7 +835,11 @@ func holds(expressions []Expression, vars map[Variable]*Term, syms *SymbolTable)
 		if err != nil {
 			return false, err
 		}
-		if !res.Equal(Bool(true)) {
+		b, ok := res.(Bool)
+		if !ok {
+			return false, fmt.Errorf("%w: %s", ErrNotBool, e.Print(syms))
+		}
+		if !b {
 			return false, nil
 		}
 	}

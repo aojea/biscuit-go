@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/eclipse-biscuit/biscuit-go/v2"
+	"github.com/eclipse-biscuit/biscuit-go/v2/datalog"
 	"github.com/eclipse-biscuit/biscuit-go/v2/parser"
 	"github.com/stretchr/testify/require"
 )
@@ -75,6 +76,7 @@ type BiscuitError struct {
 		} `json:"Signature"`
 		BlockSignatureDeserializationError *string `json:"BlockSignatureDeserializationError"`
 	} `json:"Format"`
+	Execution *string `json:"Execution"`
 }
 
 // authorizerOrigin is the origin for authorizer rules and checks (nil in sample JSON).
@@ -314,6 +316,16 @@ func CompareError(authorization_error error, sample_error *BiscuitError, t *test
 			require.Regexp(t, "^biscuit: verification failed: failed to verify", error_string)
 		} else {
 			require.Fail(t, error_string)
+		}
+	} else if sample_error.Execution != nil {
+		require.ErrorIs(t, authorization_error, biscuit.ErrExecution)
+		switch *sample_error.Execution {
+		case "Overflow":
+			require.ErrorIs(t, authorization_error, datalog.ErrInt64Overflow)
+		case "InvalidType":
+			// Type errors have no sentinel in the datalog package.
+		default:
+			require.Fail(t, "unknown execution error kind", *sample_error.Execution)
 		}
 	} else {
 		fmt.Println(sample_error)

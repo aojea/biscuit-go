@@ -706,6 +706,9 @@ func TestAuthorizerQueryTimeout(t *testing.T) {
 	if !errors.Is(err, datalog.ErrWorldRunLimitTimeout) {
 		t.Fatalf("Query: got %v, want %v", err, datalog.ErrWorldRunLimitTimeout)
 	}
+	if errors.Is(err, ErrExecution) {
+		t.Fatalf("Query timeout should not be wrapped in ErrExecution: %v", err)
+	}
 	if time.Since(start) >= time.Second {
 		t.Fatalf("Query took too long: %v", time.Since(start))
 	}
@@ -824,6 +827,7 @@ func TestAuthorizeTimeLimitOnChecksAndPolicies(t *testing.T) {
 			a.AddPolicy(DefaultAllowPolicy)
 			err = a.Authorize()
 			require.ErrorIs(t, err, datalog.ErrWorldRunLimitTimeout)
+			require.NotErrorIs(t, err, ErrExecution)
 		})
 	}
 }

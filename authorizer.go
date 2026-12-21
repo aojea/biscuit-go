@@ -17,6 +17,10 @@ var (
 	ErrMissingSymbols   = errors.New("biscuit: missing symbols")
 	ErrPolicyDenied     = errors.New("biscuit: denied by policy")
 	ErrNoMatchingPolicy = errors.New("biscuit: denied by no matching policies")
+	// ErrExecution wraps an error raised while evaluating an expression
+	// (integer overflow, division by zero, type mismatch). Authorization
+	// stops at the first one, as the spec requires.
+	ErrExecution = errors.New("biscuit: execution error")
 )
 
 type Authorizer interface {
@@ -122,6 +126,19 @@ func (v *authorizer) AddPolicy(policy Policy) {
 // authorizerOrigin is the origin of the facts the authorizer adds itself.
 var authorizerOrigin = datalog.NewOrigin(datalog.AuthorizerBlockID)
 
+// runError wraps an error of the expressions of a rule, a check or a policy
+// in ErrExecution. The run limits are not errors of an expression: the
+// rules, the checks and the policies share the time limit of the world.
+func runError(err error) error {
+	switch {
+	case errors.Is(err, datalog.ErrWorldRunLimitMaxFacts),
+		errors.Is(err, datalog.ErrWorldRunLimitMaxIterations),
+		errors.Is(err, datalog.ErrWorldRunLimitTimeout):
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrExecution, err)
+}
+
 // load puts in the world the rules of the authorizer, and the facts and the
 // rules of the token, in place of the rules of an earlier run. It returns
 // the origins that each block trusts. Authorize and Query run on the same
@@ -175,7 +192,7 @@ func (v *authorizer) Authorize() error {
 	}
 
 	if err := v.world.Run(v.symbols); err != nil {
-		return err
+		return runError(err)
 	}
 	v.dirty = true
 
@@ -187,7 +204,7 @@ func (v *authorizer) Authorize() error {
 		c := check.convert(v.symbols)
 		successful, err := v.checkPasses(c, authorizerTrusted)
 		if err != nil {
-			return err
+			return runError(err)
 		}
 		if !successful {
 			errs = append(errs, fmt.Errorf("failed to verify check #%d: %s", i, debug.Check(c)))
@@ -204,7 +221,7 @@ func (v *authorizer) Authorize() error {
 
 			successful, err := v.checkPasses(c, blockTrusted[0])
 			if err != nil {
-				return err
+				return runError(err)
 			}
 			if !successful {
 				errs = append(errs, fmt.Errorf("failed to verify block 0 check #%d: %s", i, debug.Check(c)))
@@ -220,11 +237,11 @@ func (v *authorizer) Authorize() error {
 		}
 		for _, query := range policy.Queries {
 			q := query.convert(v.symbols)
-			res, err := v.world.QueryRule(q, datalog.AuthorizerBlockID, authorizerTrusted, v.symbols)
-			if errors.Is(err, datalog.ErrWorldRunLimitTimeout) {
-				return err
+			matched, err := v.world.QueryMatch(q, authorizerTrusted, v.symbols)
+			if err != nil {
+				return runError(err)
 			}
-			if err == nil && len(*res) != 0 {
+			if matched {
 				switch policy.Kind {
 				case PolicyKindAllow:
 					policyResult = nil
@@ -250,7 +267,7 @@ func (v *authorizer) Authorize() error {
 
 				successful, err := v.checkPasses(c, blockTrusted[blockID])
 				if err != nil {
-					return err
+					return runError(err)
 				}
 				if !successful {
 					errs = append(errs, fmt.Errorf("failed to verify block #%d check #%d: %s", blockID, j, debug.Check(c)))
@@ -279,11 +296,11 @@ func (v *authorizer) Authorize() error {
 // its queries does. Each query reads the facts of the trusted origins.
 func (v *authorizer) checkPasses(c datalog.Check, trusted datalog.TrustedOrigins) (bool, error) {
 	for _, query := range c.Queries {
-		res, err := v.world.QueryRule(query, datalog.AuthorizerBlockID, trusted, v.symbols)
-		if errors.Is(err, datalog.ErrWorldRunLimitTimeout) {
+		matched, err := v.world.QueryMatch(query, trusted, v.symbols)
+		if err != nil {
 			return false, err
 		}
-		if err == nil && len(*res) != 0 {
+		if matched {
 			return true, nil
 		}
 	}
@@ -295,7 +312,7 @@ func (v *authorizer) Query(rule Rule) (FactSet, error) {
 		return nil, err
 	}
 	if err := v.world.Run(v.symbols); err != nil {
-		return nil, err
+		return nil, runError(err)
 	}
 	v.dirty = true
 
@@ -304,7 +321,7 @@ func (v *authorizer) Query(rule Rule) (FactSet, error) {
 	q := rule.convert(v.symbols)
 	facts, err := v.world.QueryRule(q, datalog.AuthorizerBlockID, datalog.DefaultTrustedOrigins(), v.symbols)
 	if err != nil {
-		return nil, err
+		return nil, runError(err)
 	}
 
 	result := make([]Fact, 0, len(*facts))
