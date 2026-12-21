@@ -51,11 +51,15 @@ type BiscuitError struct {
 				Allow int `json:"Allow"`
 			} `json:"policy"`
 			Checks []struct {
-				Block struct {
+				Block *struct {
 					BlockID int    `json:"block_id"`
 					CheckID int    `json:"check_id"`
 					Rule    string `json:"rule"`
 				} `json:"Block"`
+				Authorizer *struct {
+					CheckID int    `json:"check_id"`
+					Rule    string `json:"rule"`
+				} `json:"Authorizer"`
 			} `json:"checks"`
 		} `json:"Unauthorized"`
 		InvalidBlockRule []any `json:"InvalidBlockRule"`
@@ -114,26 +118,45 @@ func (w World) String() string {
 }
 
 type Validation struct {
-	World          World    `json:"world"`
+	World          *World   `json:"world"`
 	Result         Result   `json:"result"`
 	AuthorizerCode string   `json:"authorizer_code"`
 	RevocationIds  []string `json:"revocation_ids"`
 }
 
-func CheckSample(root_key ed25519.PublicKey, c TestCase, t *testing.T) {
-	// all these use features from v3.1+, which are not supported yet
-	if c.Filename == "test013_block_rules.bc" ||
-		c.Filename == "test017_expressions.bc" {
-		t.SkipNow()
-	}
+// unsupported maps a sample that the library cannot check to the feature
+// that the sample needs. CheckSample skips these samples.
+var unsupported = map[string]string{
+	"test013_block_rules.bc": "datalog v3.3 syntax",
+	"test017_expressions.bc": "datalog v3.3 syntax",
+}
+
+// maxBlockVersion returns the highest version of the blocks of a sample.
+func maxBlockVersion(c TestCase) uint32 {
+	var v uint32
 	for _, b := range c.Token {
-		if b.Version > biscuit.MaxSchemaVersion {
-			t.SkipNow()
+		if b.Version > v {
+			v = b.Version
 		}
 	}
+	return v
+}
+
+func CheckSample(root_key ed25519.PublicKey, c TestCase, t *testing.T) {
 	fmt.Printf("Checking sample %s\n", c.Filename)
 	b, err := os.ReadFile("./data/current/" + c.Filename)
 	require.NoError(t, err)
+
+	if v := maxBlockVersion(c); v > biscuit.MaxSchemaVersion {
+		// The spec requires refusing blocks newer than the supported range.
+		_, err := biscuit.Unmarshal(b)
+		require.Error(t, err)
+		t.Skipf("block version %d > MaxSchemaVersion %d", v, biscuit.MaxSchemaVersion)
+	}
+	if reason, ok := unsupported[c.Filename]; ok {
+		t.Skipf("unsupported: %s", reason)
+	}
+
 	token, err := biscuit.Unmarshal(b)
 
 	if err == nil {
@@ -187,7 +210,7 @@ func CompareResult(root_key ed25519.PublicKey, filename string, token biscuit.Bi
 	p := parser.New()
 	authorizer_code, err := p.Authorizer(v.AuthorizerCode, nil)
 	require.NoError(t, err)
-	authorizer, err := token.Authorizer(root_key)
+	authorizer, err := token.AuthorizerFrom(biscuit.RootKey(root_key))
 
 	if err != nil {
 		CompareError(err, v.Result.Err, t)
@@ -199,13 +222,17 @@ func CompareResult(root_key ed25519.PublicKey, filename string, token biscuit.Bi
 		} else {
 			require.NotNil(t, v.Result.Ok)
 		}
-		require.Equal(t, v.World.String(), authorizer.PrintWorld())
+		// The sample world is null when the token was rejected before authorization.
+		if v.World != nil {
+			require.Equal(t, v.World.String(), authorizer.PrintWorld())
+		}
 	}
 }
 
 func CompareError(authorization_error error, sample_error *BiscuitError, t *testing.T) {
 	error_string := authorization_error.Error()
 	if sample_error.Format != nil {
+		// The size of a signature is checked before the signature.
 		if sample_error.Format.BlockSignatureDeserializationError != nil {
 			require.ErrorIs(t, authorization_error, biscuit.ErrInvalidSignatureSize)
 		} else {

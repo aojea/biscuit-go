@@ -11,6 +11,9 @@ biscuit-go is an implementation of [Biscuit](https://github.com/eclipse-biscuit/
 
 ## Specification compatibility
 
+The [specification sample suite](./samples) runs in CI. This library reads and writes blocks up to
+version `MaxSchemaVersion`.
+
 Tokens may be signed with Ed25519 or ECDSA on P-256 (`secp256r1`). `Biscuit.AuthorizerFrom`
 takes a `RootKeyProvider` (`RootKey`, `RootKeysByID`, or your own function) for either key type;
 `Biscuit.Authorizer` and `Biscuit.AuthorizerFor` keep working with Ed25519 keys.
