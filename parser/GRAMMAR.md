@@ -28,7 +28,7 @@ Constraints allows performing checks on a variable, below is the list of availab
 
 - Equal: `$b == true`
 - Negation: `!$b`
-- And / Or: `$b || $c && $d`
+- And / Or: `$b || $c && $d`. The right side is evaluated only when needed (datalog v3.3).
 
 ### Integer
 
@@ -74,11 +74,18 @@ Integer literals are signed 64-bit; an operation that overflows is an execution 
 - Union: `$set.union({"a"})`
 - Intersection: `$set.intersection({"a"})`
 - Length: `$set.length()`
+- All / Any (datalog v3.3): `$set.all($p -> $p > 0)`, `$set.any($p -> $p > 2)`. The closure parameter
+  may not have the name of a variable already bound in the rule. `.all()` stops at the first element
+  for which the closure is false, and `.any()` at the first for which it is true. The order in
+  which the elements of a set are read is not specified.
 
 ### Any value (datalog v3.3)
 
 - Type name: `$x.type()` returns one of `"integer"`, `"string"`, `"date"`, `"bytes"`, `"bool"`,
   `"set"` or `"null"`, e.g. `$x.type() == "integer"`
+- Error fallback: `$x.try_or(fallback)` is the value of `$x` (the receiver, including the method
+  calls before `.try_or()`), or `fallback` when evaluating the receiver fails, e.g.
+  `$s.length().try_or(0)`. An error in `fallback` itself is not caught.
 
 ### Operators precedence
 
@@ -113,7 +120,7 @@ A fact is a single predicate that does not contain any variables, e.g. `right("f
 # Rule
 
 A rule is formed from a head, a body, and a list of constraints.
-The head is a single predicate, the body is a list of predicates or constraints. Variables present in the head and in constraints must be introduced by predicates in the body: the parser refuses a rule that has another variable.
+The head is a single predicate, the body is a list of predicates or constraints. Variables present in the head and in constraints must be introduced by predicates in the body: the parser refuses a rule that has another variable. The variables in the body of a closure are not examined.
 
 It has the format: `Head <- (predicate, constraint)+`.
 

@@ -403,17 +403,23 @@ const (
 	OpBitwiseXor
 	OpHeterogeneousEqual
 	OpHeterogeneousNotEqual
+	OpLazyAnd
+	OpLazyOr
+	OpAll
+	OpAny
 	OpTypeOf
+	OpTryOr
 )
 
 var operatorMap = map[string]Operator{
 	"+": OpAdd,
-	"-": OpSub, "*": OpMul, "/": OpDiv, "&&": OpAnd, "||": OpOr, "<=": OpLessOrEqual, ">=": OpGreaterOrEqual, "<": OpLessThan, ">": OpGreaterThan,
+	"-": OpSub, "*": OpMul, "/": OpDiv, "&&": OpLazyAnd, "||": OpLazyOr, "<=": OpLessOrEqual, ">=": OpGreaterOrEqual, "<": OpLessThan, ">": OpGreaterThan,
 	"==": OpHeterogeneousEqual, "!": OpNegate, "contains": OpContains, "starts_with": OpPrefix, "ends_with": OpSuffix, "matches": OpMatches, "intersection": OpIntersection, "union": OpUnion, "length": OpLength,
 	"===": OpEqual,
 	"!==": OpNotEqual, "&": OpBitwiseAnd, "|": OpBitwiseOr, "^": OpBitwiseXor,
 	"!=":   OpHeterogeneousNotEqual,
 	"type": OpTypeOf,
+	"all":  OpAll, "any": OpAny, "try_or": OpTryOr,
 }
 
 func (o *Operator) Capture(s []string) error {
@@ -517,8 +523,15 @@ type Expr6 struct {
 }
 
 type OpExpr7 struct {
-	Operator   Operator    `Dot @("matches" | "starts_with" | "ends_with" | "contains" | "union" | "intersection" | "length" | "type")`
-	Expression *Expression `"(" @@? ")"`
+	Operator   Operator    `Dot @("matches" | "starts_with" | "ends_with" | "contains" | "union" | "intersection" | "length" | "all" | "any" | "type" | "try_or")`
+	Closure    *ClosureArg `"(" (@@`
+	Expression *Expression `| @@)? ")"`
+}
+
+// ClosureArg is the `$p -> body` argument of .all() and .any().
+type ClosureArg struct {
+	Param *Variable   `@Variable ClosureArrow`
+	Body  *Expression `@@`
 }
 
 type ExprTerm struct {
@@ -673,10 +686,16 @@ func (e *Expr6) ToExpr(expr *biscuit.Expression, parameters ParametersMap) {
 }
 
 func (e *Expr6) toExpr(expr *biscuit.Expression, parameters ParametersMap) error {
+	start := len(*expr)
 	if err := e.Left.toExpr(expr, parameters); err != nil {
 		return err
 	}
 	for _, op := range e.Right {
+		if op.Operator == OpTryOr {
+			// The receiver of .try_or() is evaluated lazily, as a closure.
+			receiver := slices.Clone((*expr)[start:])
+			*expr = append((*expr)[:start], biscuit.Closure{Body: receiver})
+		}
 		if err := op.toExpr(expr, parameters); err != nil {
 			return err
 		}
@@ -705,14 +724,18 @@ func (e *ExprTerm) toExpr(expr *biscuit.Expression, parameters ParametersMap) er
 	return nil
 }
 
+// && and || evaluate their right side only when needed: it is emitted as a
+// closure without parameters (datalog v3.3).
 func (e *OpExpr1) ToExpr(expr *biscuit.Expression, parameters ParametersMap) {
 	_ = e.toExpr(expr, parameters)
 }
 
 func (e *OpExpr1) toExpr(expr *biscuit.Expression, parameters ParametersMap) error {
-	if err := e.Expr1.toExpr(expr, parameters); err != nil {
+	var right biscuit.Expression
+	if err := e.Expr1.toExpr(&right, parameters); err != nil {
 		return err
 	}
+	*expr = append(*expr, biscuit.Closure{Body: right})
 	return e.Operator.toExpr(expr)
 }
 
@@ -721,9 +744,11 @@ func (e *OpExpr2) ToExpr(expr *biscuit.Expression, parameters ParametersMap) {
 }
 
 func (e *OpExpr2) toExpr(expr *biscuit.Expression, parameters ParametersMap) error {
-	if err := e.Expr2.toExpr(expr, parameters); err != nil {
+	var right biscuit.Expression
+	if err := e.Expr2.toExpr(&right, parameters); err != nil {
 		return err
 	}
+	*expr = append(*expr, biscuit.Closure{Body: right})
 	return e.Operator.toExpr(expr)
 }
 
@@ -767,15 +792,29 @@ func (e *OpExpr7) ToExpr(expr *biscuit.Expression, parameters ParametersMap) {
 func (e *OpExpr7) toExpr(expr *biscuit.Expression, parameters ParametersMap) error {
 	switch e.Operator {
 	case OpLength, OpTypeOf:
-		if e.Expression != nil {
+		if e.Closure != nil || e.Expression != nil {
 			return errors.New("parser: unary method takes no arguments")
 		}
+	case OpAll, OpAny:
+		if e.Closure == nil {
+			return errors.New("parser: .all() and .any() require a closure argument")
+		}
+	case OpTryOr:
+		if e.Expression == nil || e.Closure != nil {
+			return errors.New("parser: .try_or() takes a fallback value")
+		}
 	default:
-		if e.Expression == nil {
+		if e.Closure != nil || e.Expression == nil {
 			return errors.New("parser: method requires one expression argument")
 		}
 	}
 	switch {
+	case e.Closure != nil:
+		var body biscuit.Expression
+		if err := e.Closure.Body.toExpr(&body, parameters); err != nil {
+			return err
+		}
+		*expr = append(*expr, biscuit.Closure{Params: []biscuit.Variable{biscuit.Variable(*e.Closure.Param)}, Body: body})
 	case e.Expression != nil:
 		if err := e.Expression.toExpr(expr, parameters); err != nil {
 			return err
@@ -819,6 +858,16 @@ func (op *Operator) toExpr(expr *biscuit.Expression) error {
 		biscuit_op = biscuit.BinaryHeterogeneousEqual
 	case OpHeterogeneousNotEqual:
 		biscuit_op = biscuit.BinaryHeterogeneousNotEqual
+	case OpLazyAnd:
+		biscuit_op = biscuit.BinaryLazyAnd
+	case OpLazyOr:
+		biscuit_op = biscuit.BinaryLazyOr
+	case OpAll:
+		biscuit_op = biscuit.BinaryAll
+	case OpAny:
+		biscuit_op = biscuit.BinaryAny
+	case OpTryOr:
+		biscuit_op = biscuit.BinaryTryOr
 	case OpBitwiseAnd:
 		biscuit_op = biscuit.BinaryBitwiseAnd
 	case OpBitwiseOr:
@@ -981,8 +1030,9 @@ func (r *Rule) ToBiscuit(parameters ParametersMap) (*biscuit.Rule, error) {
 }
 
 // unboundVariables lists the variables of the head and of the expressions of
-// a rule that no predicate of the body binds, as biscuit-rust does: a check
-// or a policy is not examined at all.
+// a rule that no predicate of the body binds, as biscuit-rust does: the
+// variables in the body of a closure are not examined, and a check or a
+// policy is not examined at all.
 func unboundVariables(head biscuit.Predicate, body []biscuit.Predicate, expressions []biscuit.Expression) []string {
 	bound := make(map[biscuit.Variable]struct{})
 	for _, p := range body {

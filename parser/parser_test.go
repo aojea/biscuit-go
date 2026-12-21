@@ -431,10 +431,12 @@ func getRuleTestCases() []testCase {
 				Expressions: []biscuit.Expression{
 					{
 						biscuit.Value{Term: biscuit.Bool(true)},
-						biscuit.Value{Term: biscuit.Bool(false)},
-						biscuit.Value{Term: biscuit.Bool(true)},
-						biscuit.BinaryAnd,
-						biscuit.BinaryOr,
+						biscuit.Closure{Body: biscuit.Expression{
+							biscuit.Value{Term: biscuit.Bool(false)},
+							biscuit.Closure{Body: biscuit.Expression{biscuit.Value{Term: biscuit.Bool(true)}}},
+							biscuit.BinaryLazyAnd,
+						}},
+						biscuit.BinaryLazyOr,
 					},
 				},
 			},
@@ -611,6 +613,9 @@ func TestParseRuleUnboundVariable(t *testing.T) {
 
 	for _, input := range []string{
 		`right($file, "read") <- resource($file), owner($user, $file), $user == "eve"`,
+		// the parameter of a closure, and the variables in its body
+		`right($file) <- resource($file), {1, 2}.all($p -> $p > 0)`,
+		`right($file) <- resource($file), {1, 2}.all($p -> $other > 0)`,
 	} {
 		_, err := p.Rule(input, nil)
 		require.NoError(t, err, input)
@@ -980,6 +985,84 @@ func TestParseScopes(t *testing.T) {
 	require.Error(t, err)
 }
 
+// .all() and .any() take a `$param -> body` closure; && and || wrap their
+// right side in a closure.
+func TestParseClosures(t *testing.T) {
+	p := New()
+
+	check, err := p.Check(`check if {1, 2, 3}.all($p -> $p > 0)`, nil)
+	require.NoError(t, err)
+	require.Equal(t, biscuit.Expression{
+		biscuit.Value{Term: biscuit.Set{biscuit.Integer(1), biscuit.Integer(2), biscuit.Integer(3)}},
+		biscuit.Closure{Params: []biscuit.Variable{"p"}, Body: biscuit.Expression{
+			biscuit.Value{Term: biscuit.Variable("p")},
+			biscuit.Value{Term: biscuit.Integer(0)},
+			biscuit.BinaryGreaterThan,
+		}},
+		biscuit.BinaryAll,
+	}, check.Queries[0].Expressions[0])
+
+	check, err = p.Check(`check if {1, 2, 3}.any($p -> $p > 1 && {3, 4, 5}.any($q -> $p == $q))`, nil)
+	require.NoError(t, err)
+	require.Equal(t, biscuit.Expression{
+		biscuit.Value{Term: biscuit.Set{biscuit.Integer(1), biscuit.Integer(2), biscuit.Integer(3)}},
+		biscuit.Closure{Params: []biscuit.Variable{"p"}, Body: biscuit.Expression{
+			biscuit.Value{Term: biscuit.Variable("p")},
+			biscuit.Value{Term: biscuit.Integer(1)},
+			biscuit.BinaryGreaterThan,
+			biscuit.Closure{Body: biscuit.Expression{
+				biscuit.Value{Term: biscuit.Set{biscuit.Integer(3), biscuit.Integer(4), biscuit.Integer(5)}},
+				biscuit.Closure{Params: []biscuit.Variable{"q"}, Body: biscuit.Expression{
+					biscuit.Value{Term: biscuit.Variable("p")},
+					biscuit.Value{Term: biscuit.Variable("q")},
+					biscuit.BinaryHeterogeneousEqual,
+				}},
+				biscuit.BinaryAny,
+			}},
+			biscuit.BinaryLazyAnd,
+		}},
+		biscuit.BinaryAny,
+	}, check.Queries[0].Expressions[0])
+
+	// .try_or(): the receiver, with the method calls before it, becomes a
+	// closure; the fallback is an ordinary operand.
+	check, err = p.Check(`check if ($x === 12).try_or(true), $s.length().try_or(0) > 1`, nil)
+	require.NoError(t, err)
+	require.Equal(t, biscuit.Expression{
+		biscuit.Closure{Body: biscuit.Expression{
+			biscuit.Value{Term: biscuit.Variable("x")},
+			biscuit.Value{Term: biscuit.Integer(12)},
+			biscuit.BinaryEqual,
+			biscuit.UnaryParens,
+		}},
+		biscuit.Value{Term: biscuit.Bool(true)},
+		biscuit.BinaryTryOr,
+	}, check.Queries[0].Expressions[0])
+	require.Equal(t, biscuit.Expression{
+		biscuit.Closure{Body: biscuit.Expression{
+			biscuit.Value{Term: biscuit.Variable("s")},
+			biscuit.UnaryLength,
+		}},
+		biscuit.Value{Term: biscuit.Integer(0)},
+		biscuit.BinaryTryOr,
+		biscuit.Value{Term: biscuit.Integer(1)},
+		biscuit.BinaryGreaterThan,
+	}, check.Queries[0].Expressions[1])
+	_, err = p.Check(`check if $x.try_or()`, nil)
+	require.ErrorContains(t, err, "fallback")
+	_, err = p.Check(`check if $x.try_or($p -> $p)`, nil)
+	require.ErrorContains(t, err, "fallback")
+
+	// A method argument that is a plain expression starting with a variable.
+	check, err = p.Check(`check if {1, 2}.contains($x)`, nil)
+	require.NoError(t, err)
+	require.Equal(t, biscuit.Expression{
+		biscuit.Value{Term: biscuit.Set{biscuit.Integer(1), biscuit.Integer(2)}},
+		biscuit.Value{Term: biscuit.Variable("x")},
+		biscuit.BinaryContains,
+	}, check.Queries[0].Expressions[0])
+}
+
 func TestExpressionTermErrors(t *testing.T) {
 	p := New()
 
@@ -1106,7 +1189,14 @@ func TestParserRejectsMalformedConstructs(t *testing.T) {
 			`check if "a".matches()`,
 			`check if {"a"}.union()`,
 			`check if {"a"}.intersection()`,
+			`check if "a".length($x -> true)`,
 			`check if "a".type(1)`,
+			`check if "a".type($x -> true)`,
+			`check if "a".contains($x -> true)`,
+			`check if {1}.all()`,
+			`check if {1}.all(true)`,
+			`check if {1}.any()`,
+			`check if {1}.any(true)`,
 		} {
 			if _, err := p.Check(src, nil); err == nil {
 				t.Fatalf("Check(%q): expected error, got nil", src)

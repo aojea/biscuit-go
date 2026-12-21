@@ -196,8 +196,6 @@ type Validation struct {
 // unsupported maps a sample that the library cannot check to the feature
 // that the sample needs. CheckSample skips these samples.
 var unsupported = map[string]string{
-	"test032_laziness_closures.bc":     "closures",
-	"test038_try_op.bc":                "closures",
 	"test033_typeof.bc":                "arrays and maps",
 	"test034_array_map.bc":             "arrays and maps",
 	"test035_ffi.bc":                   "extern functions",
@@ -332,6 +330,8 @@ func CompareError(authorization_error error, sample_error *BiscuitError, t *test
 		switch *sample_error.Execution {
 		case "Overflow":
 			require.ErrorIs(t, authorization_error, datalog.ErrInt64Overflow)
+		case "ShadowedVariable":
+			require.ErrorIs(t, authorization_error, datalog.ErrShadowedVariable)
 		case "InvalidType":
 			// Type errors have no sentinel in the datalog package.
 		default:

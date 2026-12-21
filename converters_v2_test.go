@@ -457,6 +457,24 @@ func TestExpressionConvertV2(t *testing.T) {
 				},
 			},
 		},
+		{
+			Desc: "try_or",
+			Input: datalog.Expression{
+				datalog.Closure{Params: []datalog.Variable{}, Body: datalog.Expression{datalog.Value{ID: datalog.Variable(1)}, datalog.UnaryOp{UnaryOpFunc: datalog.Length{}}}},
+				datalog.Value{ID: datalog.Integer(0)},
+				datalog.BinaryOp{BinaryOpFunc: datalog.TryOr{}},
+			},
+			Expected: &pb.Expression{
+				Ops: []*pb.Op{
+					{Content: &pb.Op_Closure{Closure: &pb.OpClosure{Params: []uint32{}, Ops: []*pb.Op{
+						{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Variable{Variable: 1}}}},
+						{Content: &pb.Op_Unary{Unary: &pb.OpUnary{Kind: pb.OpUnary_Length.Enum()}}},
+					}}}},
+					{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Integer{Integer: 0}}}},
+					{Content: &pb.Op_Binary{Binary: &pb.OpBinary{Kind: pb.OpBinary_TryOr.Enum()}}},
+				},
+			},
+		},
 	}
 
 	for _, testCase := range testCases {
@@ -792,6 +810,9 @@ func TestUnmarshalRejectsMissingRequiredFields(t *testing.T) {
 		"operation without content":       expression(value, &pb.Op{}),
 		"value without content":           expression(&pb.Op{Content: &pb.Op_Value{Value: &pb.Term{}}}),
 		"set element without content":     fact(&pb.Term{Content: &pb.Term_Set{Set: &pb.TermSet{Set: []*pb.Term{{}}}}}),
+		"operation without a kind in a closure": expression(value, &pb.Op{Content: &pb.Op_Closure{
+			Closure: &pb.OpClosure{Ops: []*pb.Op{value, unary}},
+		}}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			options := proto.MarshalOptions{AllowPartial: true}
