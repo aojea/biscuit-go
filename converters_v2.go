@@ -464,9 +464,18 @@ func tokenCheckToProtoCheckV2(input datalog.Check, keys publicKeyTable) (*pb.Che
 		pbQueries[i] = q
 	}
 
-	return &pb.Check{
+	pbCheck := &pb.Check{
 		Queries: pbQueries,
-	}, nil
+	}
+	// `check if` is the default and stays unset, as other implementations do.
+	switch input.Kind {
+	case datalog.CheckKindOne:
+	case datalog.CheckKindAll:
+		pbCheck.Kind = pb.Check_All.Enum()
+	default:
+		return nil, fmt.Errorf("biscuit: unsupported check kind: %d", input.Kind)
+	}
+	return pbCheck, nil
 }
 
 func protoCheckToTokenCheckV2(input *pb.Check, keys publicKeyTable) (*datalog.Check, error) {
@@ -487,6 +496,8 @@ func protoCheckToTokenCheckV2(input *pb.Check, keys publicKeyTable) (*datalog.Ch
 	}
 	switch input.GetKind() {
 	case pb.Check_One:
+	case pb.Check_All:
+		check.Kind = datalog.CheckKindAll
 	default:
 		return nil, fmt.Errorf("biscuit: unsupported check kind: %s", input.GetKind())
 	}

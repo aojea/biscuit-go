@@ -268,6 +268,48 @@ func TestBiscuitRules(t *testing.T) {
 	verifyOwner(t, *b2, publicRoot, map[string]bool{"alice": true, "bob": false, "eve": false})
 }
 
+// check all passes only when every matching operation is allowed.
+func TestBiscuitCheckAll(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+
+	builder := NewBuilder(privateRoot)
+	require.NoError(t, builder.AddAuthorityFact(Fact{
+		Predicate: Predicate{Name: "allowed_operations", IDs: []Term{Set{String("A"), String("B")}}},
+	}))
+	require.NoError(t, builder.AddAuthorityCheck(Check{
+		Kind: CheckKindAll,
+		Queries: []Rule{{
+			Head: Predicate{Name: "allowed", IDs: []Term{Variable("op")}},
+			Body: []Predicate{
+				{Name: "operation", IDs: []Term{Variable("op")}},
+				{Name: "allowed_operations", IDs: []Term{Variable("allowed")}},
+			},
+			Expressions: []Expression{{Value{Variable("allowed")}, Value{Variable("op")}, BinaryContains}},
+		}},
+	}))
+	b, err := builder.Build()
+	require.NoError(t, err)
+	// check all needs a datalog v3.1 block.
+	require.EqualValues(t, 4, b.authority.version)
+
+	deser, err := Unmarshal(mustSerialize(t, b))
+	require.NoError(t, err)
+	require.Contains(t, deser.String(), "check all operation($op), allowed_operations($allowed), $allowed.contains($op)")
+
+	authorize := func(ops ...string) error {
+		ab, err := deser.AuthorizerFor(WithSingularRootPublicKey(publicRoot))
+		require.NoError(t, err)
+		for _, op := range ops {
+			ab.AddFact(Fact{Predicate: Predicate{Name: "operation", IDs: []Term{String(op)}}})
+		}
+		ab.AddPolicy(DefaultAllowPolicy)
+		return ab.Authorize()
+	}
+	require.NoError(t, authorize("A", "B"))
+	require.ErrorContains(t, authorize("A", "invalid"), "check all")
+	require.ErrorContains(t, authorize(), "check all")
+}
+
 // Blocks that do not use v3.1 features keep version 3, and a v3 block
 // declaring a check kind is rejected.
 func TestBlockVersionFromContent(t *testing.T) {
@@ -964,6 +1006,7 @@ func TestAuthorizeExecutionError(t *testing.T) {
 	notBool := []Rule{{Head: Predicate{Name: "query"}, Expressions: []Expression{{Value{Integer(1)}}}}}
 	for _, add := range []func(Authorizer){
 		func(a Authorizer) { a.AddCheck(Check{Queries: notBool}) },
+		func(a Authorizer) { a.AddCheck(Check{Kind: CheckKindAll, Queries: notBool}) },
 		func(a Authorizer) { a.AddPolicy(Policy{Kind: PolicyKindDeny, Queries: notBool}) },
 	} {
 		ab, err = plain.AuthorizerFrom(RootKey(publicRoot))
@@ -1006,6 +1049,7 @@ func TestAuthorizeStopsAtFirstMatch(t *testing.T) {
 
 	require.NoError(t, authorize([]int64{1, 0}, check))
 	require.ErrorIs(t, authorize([]int64{0, 1}, check), datalog.ErrExprDivByZero)
+	require.ErrorContains(t, authorize([]int64{5, 0}, func(a Authorizer) { a.AddCheck(Check{Kind: CheckKindAll, Queries: query}) }), "check all")
 	require.NoError(t, authorize([]int64{1, 0}, func(a Authorizer) {
 		a.AddPolicy(Policy{Kind: PolicyKindAllow, Queries: query})
 	}))

@@ -110,13 +110,15 @@ e.g. `right($file, "read") <- resource($file), owner($user, $file), $user == "us
 
 # Check
 
-A check starts with `check if`, followed by one or more rule bodies,
+A check starts with `check if` or `check all`, followed by one or more rule bodies,
 separated with ` or `.
 
-`check if` passes when one of the bodies has at least one match.
+`check if` passes when one of the bodies has at least one match. `check all` passes when one of the
+bodies has at least one match and every match of that body satisfies its expressions, e.g.
+`check all operation($op), allowed_operations($allowed), $allowed.contains($op)`.
 
-A check and a policy stop at their first match:
-the facts after it are not read. The order in which the facts are read is not
+A check and a policy stop at their first match (`check all` at the first match that does not satisfy
+the expressions): the facts after it are not read. The order in which the facts are read is not
 specified. An expression that does not give a boolean is an execution error, and not a match that
 fails.
 

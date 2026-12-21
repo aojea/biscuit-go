@@ -345,6 +345,16 @@ func (v *authorizer) Authorize() error {
 func (v *authorizer) checkPasses(c datalog.Check, blockID datalog.BlockID, defaults datalog.TrustedOrigins) (bool, error) {
 	for _, query := range c.Queries {
 		trusted := v.trustedOrigins(query.Scopes, defaults, blockID)
+		if c.Kind == datalog.CheckKindAll {
+			ok, err := v.world.QueryMatchAll(query, trusted, v.symbols)
+			if err != nil {
+				return false, err
+			}
+			if ok {
+				return true, nil
+			}
+			continue
+		}
 		matched, err := v.world.QueryMatch(query, trusted, v.symbols)
 		if err != nil {
 			return false, err

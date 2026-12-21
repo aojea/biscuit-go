@@ -275,7 +275,12 @@ func (d SymbolDebugger) Check(c Check) string {
 	for i, q := range c.Queries {
 		queries[i] = d.CheckQuery(q)
 	}
-	return fmt.Sprintf("check if %s", strings.Join(queries, " or "))
+	kind := "check if"
+	switch c.Kind {
+	case CheckKindAll:
+		kind = "check all"
+	}
+	return fmt.Sprintf("%s %s", kind, strings.Join(queries, " or "))
 }
 
 // World prints the facts grouped by origin and the rules by block, each

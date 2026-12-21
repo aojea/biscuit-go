@@ -30,6 +30,11 @@ func schemaVersion(scopes []datalog.Scope, rules []datalog.Rule, checks []datalo
 	if hasScopes(scopes, rules, checks) {
 		return blockVersion3_1
 	}
+	for _, c := range checks {
+		if c.Kind != datalog.CheckKindOne {
+			return blockVersion3_1
+		}
+	}
 	return blockVersion3_0
 }
 
@@ -651,8 +656,39 @@ func fromDatalogBinaryOp(symbols *datalog.SymbolTable, dbBinary datalog.BinaryOp
 	}
 }
 
+// CheckKind selects how the queries of a Check are evaluated.
+type CheckKind byte
+
+const (
+	// CheckKindOne (`check if`) passes when one query has at least one match.
+	CheckKindOne CheckKind = iota
+	// CheckKindAll (`check all`) passes when one query has at least one match
+	// and every match of that query satisfies its expressions. Requires a
+	// datalog v3.1 block (version 4).
+	CheckKindAll
+)
+
+func (k CheckKind) convert() datalog.CheckKind {
+	switch k {
+	case CheckKindAll:
+		return datalog.CheckKindAll
+	default:
+		return datalog.CheckKindOne
+	}
+}
+
+func fromDatalogCheckKind(k datalog.CheckKind) CheckKind {
+	switch k {
+	case datalog.CheckKindAll:
+		return CheckKindAll
+	default:
+		return CheckKindOne
+	}
+}
+
 type Check struct {
 	Queries []Rule
+	Kind    CheckKind
 }
 
 func (c Check) convert(symbols *datalog.SymbolTable) datalog.Check {
@@ -663,6 +699,7 @@ func (c Check) convert(symbols *datalog.SymbolTable) datalog.Check {
 
 	return datalog.Check{
 		Queries: queries,
+		Kind:    c.Kind.convert(),
 	}
 }
 
@@ -678,6 +715,7 @@ func fromDatalogCheck(symbols *datalog.SymbolTable, dlCheck datalog.Check) (*Che
 
 	return &Check{
 		Queries: queries,
+		Kind:    fromDatalogCheckKind(dlCheck.Kind),
 	}, nil
 }
 

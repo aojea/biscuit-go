@@ -6,6 +6,7 @@
 - Refuse a rule whose head has a variable that its body does not bind (`ErrInvalidBlockRule`) (Antonio Ojea)
 - Check on `Unmarshal` the symbols that each block declares and uses, and keep duplicate facts in the builders (`ErrDuplicateFact` is no longer returned) (Antonio Ojea)
 - Add Datalog v3.1 `trusting` scopes (`authority`, `previous`, public keys) (Antonio Ojea)
+- Add Datalog v3.1 `check all` (Antonio Ojea)
 
 ## Breaking changes
 

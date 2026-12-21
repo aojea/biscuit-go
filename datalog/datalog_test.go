@@ -683,9 +683,62 @@ func TestWorldFactsWithBytesSets(t *testing.T) {
 	require.True(t, expected.Equal(have), "have: %v", SymbolDebugger{syms}.FactSet(have))
 }
 
+// check all: every match must satisfy the expressions, and there must be one.
+func TestWorldQueryMatchAll(t *testing.T) {
+	syms := &SymbolTable{}
+	operation := syms.Insert("operation")
+	allowed := syms.Insert("allowed_operations")
+	a, b, invalid := syms.Insert("A"), syms.Insert("B"), syms.Insert("invalid")
+
+	rule := Rule{
+		Head: Predicate{syms.Insert("ok"), nil},
+		Body: []Predicate{
+			{operation, []Term{Variable(0)}},
+			{allowed, []Term{Variable(1)}},
+		},
+		Expressions: []Expression{{
+			Value{Variable(1)},
+			Value{Variable(0)},
+			BinaryOp{Contains{}},
+		}},
+	}
+
+	world := func(ops ...Term) *World {
+		w := NewWorld()
+		w.AddFact(testOrigin, Fact{Predicate{allowed, []Term{Set{a, b}}}})
+		for _, op := range ops {
+			w.AddFact(testOrigin, Fact{Predicate{operation, []Term{op}}})
+		}
+		return w
+	}
+
+	for _, tc := range []struct {
+		desc string
+		ops  []Term
+		want bool
+	}{
+		{"all allowed", []Term{a, b}, true},
+		{"one not allowed", []Term{a, invalid}, false},
+		{"no match", nil, false},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			got, err := world(tc.ops...).QueryMatchAll(rule, testTrusted, syms)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	// Without body predicates the expressions are evaluated once.
+	constant := Rule{Head: Predicate{syms.Insert("ok"), nil}, Expressions: []Expression{{Value{Bool(false)}}}}
+	got, err := NewWorld().QueryMatchAll(constant, testTrusted, syms)
+	require.NoError(t, err)
+	require.False(t, got)
+}
+
 // A check and a policy need one match: the facts after the first match are
 // not read, so an expression that fails on one of them does not stop the
-// authorization. A query and a rule read all the facts.
+// authorization. `check all` stops at the first match that does not hold. A
+// query and a rule read all the facts.
 func TestWorldQueryStopsAtFirstMatch(t *testing.T) {
 	syms := &SymbolTable{}
 	value := syms.Insert("value")
@@ -725,6 +778,15 @@ func TestWorldQueryStopsAtFirstMatch(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, matched)
 
+	all, err := world(1, 5, 0).QueryMatchAll(rule, testTrusted, syms)
+	require.NoError(t, err)
+	require.False(t, all)
+	_, err = world(1, 0, 5).QueryMatchAll(rule, testTrusted, syms)
+	require.ErrorIs(t, err, ErrExprDivByZero)
+	all, err = world(1, 2).QueryMatchAll(rule, testTrusted, syms)
+	require.NoError(t, err)
+	require.True(t, all)
+
 	_, err = world(1, 0).QueryRule(rule, 0, testTrusted, syms)
 	require.ErrorIs(t, err, ErrExprDivByZero)
 	facts, err := world(1, 5, 2).QueryRule(rule, 0, testTrusted, syms)
@@ -733,8 +795,8 @@ func TestWorldQueryStopsAtFirstMatch(t *testing.T) {
 }
 
 // A query whose head has a variable that the body does not bind cannot build
-// a head fact and has no match. Only a token that no builder made has such a
-// query.
+// a head fact and has no match. `check all` does not use the head. Only a
+// token that no builder made has such a query.
 func TestWorldQueryMatchUnboundHead(t *testing.T) {
 	syms := &SymbolTable{}
 	value, query := syms.Insert("value"), syms.Insert("query")
@@ -750,6 +812,9 @@ func TestWorldQueryMatchUnboundHead(t *testing.T) {
 	matched, err = w.QueryMatch(unbound, testTrusted, syms)
 	require.NoError(t, err)
 	require.False(t, matched)
+	all, err := w.QueryMatchAll(unbound, testTrusted, syms)
+	require.NoError(t, err)
+	require.True(t, all)
 
 	// The expressions are evaluated all the same.
 	unbound.Expressions = []Expression{{
@@ -848,6 +913,9 @@ func TestExpressionStringIsTemporary(t *testing.T) {
 	if matched, err := w.QueryMatch(rule, testTrusted, syms); err != nil || !matched {
 		t.Fatalf("QueryMatch() = %v, %v, want true", matched, err)
 	}
+	if all, err := w.QueryMatchAll(rule, testTrusted, syms); err != nil || !all {
+		t.Fatalf("QueryMatchAll() = %v, %v, want true", all, err)
+	}
 	if !slices.Equal(before, *syms) {
 		t.Fatalf("symbol table mutated: got %v, want %v", *syms, before)
 	}
@@ -864,6 +932,8 @@ func TestWorldExpressionNotBool(t *testing.T) {
 	w := NewWorld()
 
 	_, err := w.QueryMatch(rule, testTrusted, syms)
+	require.ErrorIs(t, err, ErrNotBool)
+	_, err = w.QueryMatchAll(rule, testTrusted, syms)
 	require.ErrorIs(t, err, ErrNotBool)
 	_, err = w.QueryRule(rule, 0, testTrusted, syms)
 	require.ErrorIs(t, err, ErrNotBool)
@@ -1018,8 +1088,9 @@ func TestWorldRunTimeoutMidRun(t *testing.T) {
 }
 
 // The rules, the checks and the policies of an authorization share one time
-// limit: QueryMatch has the time that is left of the last Run. Without it a
-// check with a join, which a block of a token can have, has no limit.
+// limit: QueryMatch and QueryMatchAll have the time that is left of the last
+// Run. Without it a check with a join, which a block of a token can have, has
+// no limit.
 func TestWorldQueryMatchTimeLimit(t *testing.T) {
 	syms := &SymbolTable{}
 	// a($x), b($x), c($x) has no match: the join reads each combination of
@@ -1058,6 +1129,10 @@ func TestWorldQueryMatchTimeLimit(t *testing.T) {
 	require.NoError(t, w.Run(syms))
 	expireAfter(2)
 	_, err = w.QueryMatch(join, testTrusted, syms)
+	require.ErrorIs(t, err, ErrWorldRunLimitTimeout)
+	require.Equal(t, 3, polls)
+	expireAfter(2)
+	_, err = w.QueryMatchAll(join, testTrusted, syms)
 	require.ErrorIs(t, err, ErrWorldRunLimitTimeout)
 	require.Equal(t, 3, polls)
 

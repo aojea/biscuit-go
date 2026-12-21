@@ -305,8 +305,20 @@ func (r Rule) apply(blockID BlockID, facts []factWithOrigin, syms *SymbolTable, 
 	})
 }
 
+// CheckKind selects how the queries of a Check are evaluated.
+type CheckKind byte
+
+const (
+	// CheckKindOne passes when one query has at least one match.
+	CheckKindOne CheckKind = iota
+	// CheckKindAll passes when one query has at least one match and every
+	// match of that query satisfies its expressions.
+	CheckKindAll
+)
+
 type Check struct {
 	Queries []Rule
+	Kind    CheckKind
 }
 
 type FactSet []Fact
@@ -408,9 +420,9 @@ func WithMaxIterations(maxIterations int) WorldOption {
 	}
 }
 
-// WithMaxDuration sets the time limit of Run. QueryRule and QueryMatch have
-// the time that is left of the last Run: the rules, queries, checks and
-// policies share one time limit. The limit stops a join.
+// WithMaxDuration sets the time limit of Run. QueryRule, QueryMatch and
+// QueryMatchAll have the time that is left of the last Run: the rules,
+// queries, checks and policies share one time limit. The limit stops a join.
 func WithMaxDuration(maxDuration time.Duration) WorldOption {
 	return func(w *World) {
 		w.runLimits.maxDuration = maxDuration
@@ -442,8 +454,8 @@ type World struct {
 	rules []scopedRule
 
 	runLimits runLimits
-	// deadline is the time limit of the last Run, which QueryMatch
-	// shares. timed is false until the world is run.
+	// deadline is the time limit of the last Run, which QueryMatch and
+	// QueryMatchAll share. timed is false until the world is run.
 	deadline time.Time
 	timed    bool
 	// clock is read by the run limits; nil means time.Now and tests inject a fake one
@@ -564,8 +576,8 @@ func (w *World) now() time.Time {
 // generated facts, as in biscuit-rust: a world that is already complete is
 // not an error, however many facts it has.
 //
-// The time limit starts here. QueryRule and QueryMatch, which the
-// authorizer calls after Run, have the time that is left of it.
+// The time limit starts here. QueryRule, QueryMatch and QueryMatchAll, which
+// the authorizer calls after Run, have the time that is left of it.
 func (w *World) Run(syms *SymbolTable) error {
 	deadline := w.now().Add(w.runLimits.maxDuration)
 	w.deadline = deadline
@@ -680,6 +692,28 @@ func (w *World) QueryMatch(rule Rule, trusted TrustedOrigins, syms *SymbolTable)
 		return false, err
 	}
 	return found, nil
+}
+
+// QueryMatchAll reports whether the body of the rule matches at least once
+// in the facts of the trusted origins and its expressions hold for every
+// match (the semantics of `check all`). It stops at the first match whose
+// expressions do not hold. It has the time limit of QueryMatch.
+func (w *World) QueryMatchAll(rule Rule, trusted TrustedOrigins, syms *SymbolTable) (bool, error) {
+	found, all := false, true
+	budget := w.queryBudget()
+	err := combine(rule.variables(), rule.Body, w.visibleFacts(trusted), budget, func(res match) (bool, error) {
+		found = true
+		ok, err := holds(rule.Expressions, res.vars, syms)
+		if err != nil {
+			return false, err
+		}
+		all = ok
+		return all, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return found && all, nil
 }
 
 // queryBudget returns the time that a query of a check or a policy has: what
