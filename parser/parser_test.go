@@ -711,6 +711,10 @@ func TestParseStringIsNotSyntax(t *testing.T) {
 		require.NoError(t, err, s)
 		require.Equal(t, []biscuit.Term{biscuit.Set{str}}, fact.IDs, s)
 
+		fact, err = p.Fact(`f(["`+s+`"], {"`+s+`": "`+s+`"})`, nil)
+		require.NoError(t, err, s)
+		require.Equal(t, []biscuit.Term{biscuit.Array{str}, biscuit.Map{{Key: str, Value: str}}}, fact.IDs, s)
+
 		check, err := p.Check(`check if "`+s+`" == "`+s+`"`, nil)
 		require.NoError(t, err, s)
 		expression := check.Queries[0].Expressions[0]
@@ -1063,6 +1067,46 @@ func TestParseClosures(t *testing.T) {
 	}, check.Queries[0].Expressions[0])
 }
 
+// Brackets are arrays, braces are sets or maps.
+func TestParseArraysAndMaps(t *testing.T) {
+	p := New()
+
+	fact, err := p.Fact(`f([1, "a", [2]], {}, [], {"a": 1, 2: "b"}, {1, 2}, {,})`, nil)
+	require.NoError(t, err)
+	require.Equal(t, []biscuit.Term{
+		biscuit.Array{biscuit.Integer(1), biscuit.String("a"), biscuit.Array{biscuit.Integer(2)}},
+		biscuit.Map{},
+		biscuit.Array{},
+		biscuit.Map{{Key: biscuit.String("a"), Value: biscuit.Integer(1)}, {Key: biscuit.Integer(2), Value: biscuit.String("b")}},
+		biscuit.Set{biscuit.Integer(1), biscuit.Integer(2)},
+		biscuit.Set{},
+	}, fact.IDs)
+
+	check, err := p.Check(`check if {"user": {"roles": ["admin"]}}.get("user").get("roles").contains("admin")`, nil)
+	require.NoError(t, err)
+	require.Equal(t, biscuit.Expression{
+		biscuit.Value{Term: biscuit.Map{{Key: biscuit.String("user"), Value: biscuit.Map{{Key: biscuit.String("roles"), Value: biscuit.Array{biscuit.String("admin")}}}}}},
+		biscuit.Value{Term: biscuit.String("user")},
+		biscuit.BinaryGet,
+		biscuit.Value{Term: biscuit.String("roles")},
+		biscuit.BinaryGet,
+		biscuit.Value{Term: biscuit.String("admin")},
+		biscuit.BinaryContains,
+	}, check.Queries[0].Expressions[0])
+
+	// A set of one parameter, as the README writes it.
+	fact, err = p.Fact(`f({{read}})`, ParametersMap{"read": biscuit.String("read")})
+	require.NoError(t, err)
+	require.Equal(t, []biscuit.Term{biscuit.Set{biscuit.String("read")}}, fact.IDs)
+
+	_, err = p.Fact(`f({1: "a", 2})`, nil)
+	require.ErrorContains(t, err, "map entry without a value")
+	_, err = p.Fact(`f({true: 1})`, nil)
+	require.ErrorContains(t, err, "map key must be an integer or a string")
+	_, err = p.Rule(`r($x) <- s($x), [$x].contains(1)`, nil)
+	require.ErrorContains(t, err, "array cannot contain variables")
+}
+
 func TestExpressionTermErrors(t *testing.T) {
 	p := New()
 
@@ -1193,6 +1237,7 @@ func TestParserRejectsMalformedConstructs(t *testing.T) {
 			`check if "a".type(1)`,
 			`check if "a".type($x -> true)`,
 			`check if "a".contains($x -> true)`,
+			`check if [1].get()`,
 			`check if {1}.all()`,
 			`check if {1}.all(true)`,
 			`check if {1}.any()`,

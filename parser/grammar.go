@@ -326,7 +326,8 @@ type Deny struct {
 	Queries []*CheckQuery `"deny if" @@ ( "or" @@ )*`
 }
 
-// Braces hold a parameter {name}, the empty set {,} or a set {a, b}.
+// Braces hold a parameter {name}, the empty set {,}, the empty map {}, a set
+// {a, b} or a map {k: v}; brackets hold an array [a, b].
 type Term struct {
 	Parameter *Parameter     `"{" @Ident "}"`
 	Variable  *Variable      `| @Variable`
@@ -337,26 +338,66 @@ type Term struct {
 	Bool      *Bool          `| @Bool`
 	Null      bool           `| @"null"`
 	Braces    *Braces        `| @@`
+	// An array is [a, b], and [] when it is empty.
+	EmptyArray bool    `| @("[" "]")`
+	Array      []*Term `| "[" @@ ("," @@)* "]"`
 }
 
-// Braces is a set. {,} is the empty set.
+// Braces is a set or a map: entries with a value make a map, entries
+// without make a set. {,} is the empty set and {} the empty map.
 type Braces struct {
 	EmptySet bool          `"{" ( @("," "}")`
+	EmptyMap bool          `| @"}"`
 	Entries  []*BraceEntry `| @@ ("," @@)* "}" )`
 }
 
 type BraceEntry struct {
 	Key *Term `@@`
+	// Value is the value of a map entry. An element of a set has none.
+	Value *Term `(":" @@)?`
 }
 
 func (b *Braces) ToBiscuit(parameters ParametersMap) (biscuit.Term, error) {
 	switch {
 	case b.EmptySet:
 		return biscuit.Set{}, nil
+	case b.EmptyMap:
+		return biscuit.Map{}, nil
+	}
+
+	isMap := b.Entries[0].Value != nil
+	if isMap {
+		m := make(biscuit.Map, 0, len(b.Entries))
+		for _, e := range b.Entries {
+			if e.Value == nil {
+				return nil, errors.New("parser: map entry without a value")
+			}
+			key, err := e.Key.ToBiscuit(parameters)
+			if err != nil {
+				return nil, err
+			}
+			switch key.Type() {
+			case biscuit.TermTypeInteger, biscuit.TermTypeString:
+			default:
+				return nil, fmt.Errorf("parser: map key must be an integer or a string, got %s", key)
+			}
+			value, err := e.Value.ToBiscuit(parameters)
+			if err != nil {
+				return nil, err
+			}
+			if value.Type() == biscuit.TermTypeVariable {
+				return nil, errors.New("parser: a map cannot contain variables")
+			}
+			m = append(m, biscuit.MapEntry{Key: key, Value: value})
+		}
+		return m, nil
 	}
 
 	set := make(biscuit.Set, 0, len(b.Entries))
 	for _, e := range b.Entries {
+		if e.Value != nil {
+			return nil, errors.New("parser: set element with a value")
+		}
 		elt, err := e.Key.ToBiscuit(parameters)
 		if err != nil {
 			return nil, err
@@ -407,6 +448,7 @@ const (
 	OpLazyOr
 	OpAll
 	OpAny
+	OpGet
 	OpTypeOf
 	OpTryOr
 )
@@ -420,6 +462,7 @@ var operatorMap = map[string]Operator{
 	"!=":   OpHeterogeneousNotEqual,
 	"type": OpTypeOf,
 	"all":  OpAll, "any": OpAny, "try_or": OpTryOr,
+	"get": OpGet,
 }
 
 func (o *Operator) Capture(s []string) error {
@@ -523,7 +566,7 @@ type Expr6 struct {
 }
 
 type OpExpr7 struct {
-	Operator   Operator    `Dot @("matches" | "starts_with" | "ends_with" | "contains" | "union" | "intersection" | "length" | "all" | "any" | "type" | "try_or")`
+	Operator   Operator    `Dot @("matches" | "starts_with" | "ends_with" | "contains" | "union" | "intersection" | "length" | "all" | "any" | "get" | "type" | "try_or")`
 	Closure    *ClosureArg `"(" (@@`
 	Expression *Expression `| @@)? ")"`
 }
@@ -866,6 +909,8 @@ func (op *Operator) toExpr(expr *biscuit.Expression) error {
 		biscuit_op = biscuit.BinaryAll
 	case OpAny:
 		biscuit_op = biscuit.BinaryAny
+	case OpGet:
+		biscuit_op = biscuit.BinaryGet
 	case OpTryOr:
 		biscuit_op = biscuit.BinaryTryOr
 	case OpBitwiseAnd:
@@ -966,6 +1011,21 @@ func (a *Term) ToBiscuit(parameters ParametersMap) (biscuit.Term, error) {
 			return nil, err
 		}
 		biscuitTerm = t
+	case a.EmptyArray:
+		biscuitTerm = biscuit.Array{}
+	case a.Array != nil:
+		array := make(biscuit.Array, 0, len(a.Array))
+		for _, term := range a.Array {
+			elt, err := term.ToBiscuit(parameters)
+			if err != nil {
+				return nil, err
+			}
+			if elt.Type() == biscuit.TermTypeVariable {
+				return nil, errors.New("parser: an array cannot contain variables")
+			}
+			array = append(array, elt)
+		}
+		biscuitTerm = array
 	case a.Parameter != nil:
 		paramName := string(*(a.Parameter))
 		paramValue := parameters[paramName]

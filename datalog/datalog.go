@@ -27,6 +27,9 @@ const (
 	TermTypeSet
 	// TermTypeNull is datalog v3.3.
 	TermTypeNull
+	// TermTypeArray and TermTypeMap are datalog v3.3.
+	TermTypeArray
+	TermTypeMap
 )
 
 // Term is a value in a predicate. Implementations are value types and
@@ -49,6 +52,8 @@ var (
 	_ Term = Bool(false)
 	_ Term = Set(nil)
 	_ Term = Null{}
+	_ Term = Array(nil)
+	_ Term = Map(nil)
 )
 
 // Set is a set of terms. NewSet makes it with each element once. The order

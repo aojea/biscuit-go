@@ -4,7 +4,7 @@ This document describes the currently supported Datalog grammar.
 
 ## Term
 
-Represents a Datalog type, can be one of: parameter, variable, integer, string, date, bytes, boolean, null, or set.
+Represents a Datalog type, can be one of: parameter, variable, integer, string, date, bytes, boolean, null, set, array, or map.
 
 - parameter is delimited by curly brackets: `{param}`. Those are replaced by actual values before evaluation.
 - variable is prefixed with a `$` sign followed by a string or an unsigned 32bit base-10 integer,  e.g. `$0` or `$variable1`
@@ -15,6 +15,8 @@ Represents a Datalog type, can be one of: parameter, variable, integer, string, 
 - boolean is either `true` or `false`
 - null is the absence of a value, written `null` (datalog v3.3); `$x == null` tests for it
 - set is a sequence of any of the above types, except variable, between braces, e.g. `{"file1", "file2"}`; the empty set is `{,}` (sets cannot be nested)
+- array is an ordered sequence of terms of any type, except variable, between brackets, e.g. `[1, "a", [2]]` (datalog v3.3); the empty array is `[]`
+- map associates integer or string keys with terms of any type, except variable, e.g. `{"a": 1, 2: "b"}` (datalog v3.3); the empty map is `{}`
 
 ## Predicate
 
@@ -79,10 +81,26 @@ Integer literals are signed 64-bit; an operation that overflows is an execution 
   for which the closure is false, and `.any()` at the first for which it is true. The order in
   which the elements of a set are read is not specified.
 
+### Array (datalog v3.3)
+
+- Equal: `$array == [1, 2]`
+- Contains: `$array.contains(1)`
+- Prefix / Suffix: `$array.starts_with([1])`, `$array.ends_with([2])`
+- Get: `$array.get(0)`, `null` when the index is out of range
+- Length, All, Any: as for sets
+
+### Map (datalog v3.3)
+
+- Equal: `$map == {"a": 1}`
+- Contains (key membership): `$map.contains("a")`
+- Get: `$map.get("a")`, `null` when the key is absent
+- Length: `$map.length()`
+- All / Any: the closure receives each entry as a `[key, value]` array, e.g. `$map.all($kv -> $kv.get(1) > 0)`
+
 ### Any value (datalog v3.3)
 
 - Type name: `$x.type()` returns one of `"integer"`, `"string"`, `"date"`, `"bytes"`, `"bool"`,
-  `"set"` or `"null"`, e.g. `$x.type() == "integer"`
+  `"set"`, `"null"`, `"array"` or `"map"`, e.g. `$x.type() == "integer"`
 - Error fallback: `$x.try_or(fallback)` is the value of `$x` (the receiver, including the method
   calls before `.try_or()`), or `fallback` when evaluating the receiver fails, e.g.
   `$s.length().try_or(0)`. An error in `fallback` itself is not caught.

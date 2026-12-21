@@ -10,6 +10,7 @@
 - Add the Datalog v3.1 operators `!==`, `&`, `|`, `^`, and negative integer literals (Antonio Ojea)
 - Add Datalog v3.3 `reject if`, `null`, the lenient `==` / `!=`, and `.type()` (Antonio Ojea)
 - Add Datalog v3.3 closures: `.any()` / `.all()`, the lazy `&&` / `||`, and `.try_or()` (Antonio Ojea)
+- Add Datalog v3.3 `Array`, `Map`, and `.get()` (Antonio Ojea)
 
 ## Breaking changes
 
@@ -28,6 +29,7 @@
 - Raise `MaxSchemaVersion` to `6` (`SerializePolicies` now writes version `6`) (Antonio Ojea)
 - `parser`: `==` / `!=` parse to Datalog v3.3 lenient equality (`HeterogeneousEqual` / `HeterogeneousNotEqual`), returning `false` / `true` on type mismatch instead of an error; blocks built from source using them now declare version `6` and signature payload v1 (Antonio Ojea)
 - `parser`: `&&` / `||` parse to Datalog v3.3 short-circuiting closures (`LazyAnd` / `LazyOr`); blocks built from source using them now declare version `6` and signature payload v1, and errors on the skipped right side do not fire (Antonio Ojea)
+- `parser`: `[a, b]` is an array (Antonio Ojea)
 
 # `v2.2.3`
 

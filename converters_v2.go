@@ -105,6 +105,47 @@ func tokenIDToProtoIDV2(input datalog.Term) (*pb.Term, error) {
 		pbId = &pb.Term{
 			Content: &pb.Term_Null{Null: &pb.Empty{}},
 		}
+	case datalog.TermTypeArray:
+		array := input.(datalog.Array)
+		protoArray := make([]*pb.Term, len(array))
+		for i, elt := range array {
+			if elt.Type() == datalog.TermTypeVariable {
+				return nil, errors.New("biscuit: failed to convert token ID to proto ID: array cannot contain variables")
+			}
+			protoElt, err := tokenIDToProtoIDV2(elt)
+			if err != nil {
+				return nil, err
+			}
+			protoArray[i] = protoElt
+		}
+		pbId = &pb.Term{
+			Content: &pb.Term_Array{Array: &pb.Array{Array: protoArray}},
+		}
+	case datalog.TermTypeMap:
+		m := input.(datalog.Map)
+		entries := make([]*pb.MapEntry, len(m))
+		for i, e := range m {
+			key := &pb.MapKey{}
+			switch k := e.Key.(type) {
+			case datalog.Integer:
+				key.Content = &pb.MapKey_Integer{Integer: int64(k)}
+			case datalog.String:
+				key.Content = &pb.MapKey_String_{String_: uint64(k)}
+			default:
+				return nil, fmt.Errorf("biscuit: failed to convert token ID to proto ID: map key must be an integer or a string, got %T", e.Key)
+			}
+			if e.Value.Type() == datalog.TermTypeVariable {
+				return nil, errors.New("biscuit: failed to convert token ID to proto ID: map cannot contain variables")
+			}
+			value, err := tokenIDToProtoIDV2(e.Value)
+			if err != nil {
+				return nil, err
+			}
+			entries[i] = &pb.MapEntry{Key: key, Value: value}
+		}
+		pbId = &pb.Term{
+			Content: &pb.Term_Map{Map: &pb.Map{Entries: entries}},
+		}
 	case datalog.TermTypeSet:
 		datalogSet := input.(datalog.Set)
 		protoSet := make([]*pb.Term, 0, len(datalogSet))
@@ -144,9 +185,9 @@ func tokenIDToProtoIDV2(input datalog.Term) (*pb.Term, error) {
 }
 
 // The protobuf library does not check the required fields of a message that
-// is the member of a oneof, or of the messages below it: a term and an
-// operation can come without them. The conversions below refuse such a
-// message.
+// is the member of a oneof, or of the messages below it: a term, an
+// operation and a map entry can come without them. The conversions below
+// refuse such a message.
 func protoIDToTokenIDV2(input *pb.Term) (*datalog.Term, error) {
 	var id datalog.Term
 	switch input.GetContent().(type) {
@@ -190,6 +231,43 @@ func protoIDToTokenIDV2(input *pb.Term) (*datalog.Term, error) {
 		}
 		// A set has each element once, whatever the token has.
 		id = datalog.NewSet(datalogSet...)
+	case *pb.Term_Array:
+		elts := input.GetArray().GetArray()
+		array := make(datalog.Array, len(elts))
+		for i, protoElt := range elts {
+			if _, isVar := protoElt.GetContent().(*pb.Term_Variable); isVar {
+				return nil, errors.New("biscuit: failed to convert proto ID to token ID: array cannot contain variables")
+			}
+			elt, err := protoIDToTokenIDV2(protoElt)
+			if err != nil {
+				return nil, err
+			}
+			array[i] = *elt
+		}
+		id = array
+	case *pb.Term_Map:
+		pbEntries := input.GetMap().GetEntries()
+		entries := make([]datalog.MapEntry, len(pbEntries))
+		for i, e := range pbEntries {
+			var key datalog.Term
+			switch k := e.GetKey().GetContent().(type) {
+			case *pb.MapKey_Integer:
+				key = datalog.Integer(k.Integer)
+			case *pb.MapKey_String_:
+				key = datalog.String(k.String_)
+			default:
+				return nil, fmt.Errorf("biscuit: failed to convert proto ID to token ID: unsupported map key: %T", e.GetKey().GetContent())
+			}
+			if _, isVar := e.GetValue().GetContent().(*pb.Term_Variable); isVar {
+				return nil, errors.New("biscuit: failed to convert proto ID to token ID: map cannot contain variables")
+			}
+			value, err := protoIDToTokenIDV2(e.GetValue())
+			if err != nil {
+				return nil, err
+			}
+			entries[i] = datalog.MapEntry{Key: key, Value: *value}
+		}
+		id = datalog.NewMap(entries...)
 	default:
 		return nil, fmt.Errorf("biscuit: failed to convert proto ID to token ID: unsupported id type: %T", input.GetContent())
 	}
@@ -454,6 +532,8 @@ func tokenExprBinaryToProtoExprBinary(op datalog.BinaryOp) (*pb.OpBinary, error)
 		pbBinaryKind = pb.OpBinary_All
 	case datalog.BinaryAny:
 		pbBinaryKind = pb.OpBinary_Any
+	case datalog.BinaryGet:
+		pbBinaryKind = pb.OpBinary_Get
 	case datalog.BinaryTryOr:
 		pbBinaryKind = pb.OpBinary_TryOr
 	default:
@@ -522,6 +602,8 @@ func protoExprBinaryToTokenExprBinary(op *pb.OpBinary) (datalog.BinaryOpFunc, er
 		binaryOp = datalog.All{}
 	case pb.OpBinary_Any:
 		binaryOp = datalog.Any{}
+	case pb.OpBinary_Get:
+		binaryOp = datalog.Get{}
 	case pb.OpBinary_TryOr:
 		binaryOp = datalog.TryOr{}
 	default:

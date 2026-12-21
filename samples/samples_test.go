@@ -196,8 +196,6 @@ type Validation struct {
 // unsupported maps a sample that the library cannot check to the feature
 // that the sample needs. CheckSample skips these samples.
 var unsupported = map[string]string{
-	"test033_typeof.bc":                "arrays and maps",
-	"test034_array_map.bc":             "arrays and maps",
 	"test035_ffi.bc":                   "extern functions",
 	"test024_third_party.bc":           "third-party blocks",
 	"test026_public_keys_interning.bc": "third-party blocks",

@@ -176,7 +176,7 @@ func protoBlockToTokenBlock(input *pb.Block, keys publicKeyTable) (*Block, error
 		return nil, fmt.Errorf("biscuit: failed to convert proto block to token block: unsupported version: %d", input.GetVersion())
 	}
 
-	if required := schemaVersion(facts, scopes, rules, checks); input.GetVersion() < required {
+	if required := readableVersion(facts, scopes, rules, checks); input.GetVersion() < required {
 		return nil, errBlockVersion(input.GetVersion(), required)
 	}
 

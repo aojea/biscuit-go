@@ -30,6 +30,16 @@ const (
 // schemaVersion is the lowest block version able to carry the given content:
 // the version that a new block declares.
 func schemaVersion(facts datalog.FactSet, scopes []datalog.Scope, rules []datalog.Rule, checks []datalog.Check) uint32 {
+	if usesArraysMapsOrTryOr(facts, rules, checks) {
+		return blockVersion3_3
+	}
+	return readableVersion(facts, scopes, rules, checks)
+}
+
+// readableVersion is the lowest version that a block read from a token must
+// declare for its content. It does not count what usesArraysMapsOrTryOr
+// finds.
+func readableVersion(facts datalog.FactSet, scopes []datalog.Scope, rules []datalog.Rule, checks []datalog.Check) uint32 {
 	for _, f := range facts {
 		if predicateUsesV33(f.Predicate) {
 			return blockVersion3_3
@@ -134,6 +144,74 @@ func expressionsUseV33(expressions []datalog.Expression) bool {
 					datalog.BinaryLazyAnd, datalog.BinaryLazyOr, datalog.BinaryAll, datalog.BinaryAny:
 					return true
 				}
+			}
+		}
+	}
+	return false
+}
+
+// usesArraysMapsOrTryOr reports whether the content has an array, a map,
+// .get() or .try_or(). Other implementations write them in blocks that
+// declare a version lower than 6, and such blocks must be read: they do not
+// count when a block is read. A new block that has one declares version 6.
+func usesArraysMapsOrTryOr(facts datalog.FactSet, rules []datalog.Rule, checks []datalog.Check) bool {
+	for _, f := range facts {
+		if hasArrayOrMap(f.Terms...) {
+			return true
+		}
+	}
+	for _, c := range checks {
+		for _, q := range c.Queries {
+			if ruleUsesArraysMapsOrTryOr(q) {
+				return true
+			}
+		}
+	}
+	for _, r := range rules {
+		if ruleUsesArraysMapsOrTryOr(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func ruleUsesArraysMapsOrTryOr(r datalog.Rule) bool {
+	if hasArrayOrMap(r.Head.Terms...) {
+		return true
+	}
+	for _, p := range r.Body {
+		if hasArrayOrMap(p.Terms...) {
+			return true
+		}
+	}
+	for _, e := range r.Expressions {
+		for _, op := range e {
+			switch op := op.(type) {
+			case datalog.Value:
+				if hasArrayOrMap(op.ID) {
+					return true
+				}
+			case datalog.BinaryOp:
+				switch op.BinaryOpFunc.Type() {
+				case datalog.BinaryGet, datalog.BinaryTryOr:
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// hasArrayOrMap reports whether one of the terms is an array or a map, also
+// as an element of a set.
+func hasArrayOrMap(terms ...datalog.Term) bool {
+	for _, t := range terms {
+		switch t := t.(type) {
+		case datalog.Array, datalog.Map:
+			return true
+		case datalog.Set:
+			if hasArrayOrMap(t...) {
+				return true
 			}
 		}
 	}
@@ -287,6 +365,14 @@ func (c symbolChecker) terms(terms ...datalog.Term) error {
 			err = c.symbol(uint64(t))
 		case datalog.Set:
 			err = c.terms(t...)
+		case datalog.Array:
+			err = c.terms(t...)
+		case datalog.Map:
+			for _, e := range t {
+				if err = c.terms(e.Key, e.Value); err != nil {
+					break
+				}
+			}
 		}
 		if err != nil {
 			return err
@@ -469,6 +555,32 @@ func fromDatalogID(symbols *datalog.SymbolTable, id datalog.Term) (Term, error) 
 		a = Bool(id.(datalog.Bool))
 	case datalog.TermTypeNull:
 		a = Null{}
+	case datalog.TermTypeArray:
+		dlArray := id.(datalog.Array)
+		array := make(Array, len(dlArray))
+		for i, e := range dlArray {
+			elt, err := fromDatalogID(symbols, e)
+			if err != nil {
+				return nil, err
+			}
+			array[i] = elt
+		}
+		a = array
+	case datalog.TermTypeMap:
+		dlMap := id.(datalog.Map)
+		m := make(Map, len(dlMap))
+		for i, e := range dlMap {
+			key, err := fromDatalogID(symbols, e.Key)
+			if err != nil {
+				return nil, err
+			}
+			value, err := fromDatalogID(symbols, e.Value)
+			if err != nil {
+				return nil, err
+			}
+			m[i] = MapEntry{Key: key, Value: value}
+		}
+		a = m
 	case datalog.TermTypeSet:
 		setIDs := id.(datalog.Set)
 		set := make(Set, 0, len(setIDs))
@@ -757,6 +869,7 @@ const (
 	BinaryLazyOr
 	BinaryAll
 	BinaryAny
+	BinaryGet
 	// BinaryTryOr is datalog v3.3; its receiver is a Closure without
 	// parameters and its right operand the fallback value.
 	BinaryTryOr
@@ -821,6 +934,8 @@ func (op BinaryOp) convert(symbols *datalog.SymbolTable) datalog.Op {
 		return datalog.BinaryOp{BinaryOpFunc: datalog.All{}}
 	case BinaryAny:
 		return datalog.BinaryOp{BinaryOpFunc: datalog.Any{}}
+	case BinaryGet:
+		return datalog.BinaryOp{BinaryOpFunc: datalog.Get{}}
 	case BinaryTryOr:
 		return datalog.BinaryOp{BinaryOpFunc: datalog.TryOr{}}
 	default:
@@ -884,6 +999,8 @@ func fromDatalogBinaryOp(symbols *datalog.SymbolTable, dbBinary datalog.BinaryOp
 		return BinaryAll, nil
 	case datalog.BinaryAny:
 		return BinaryAny, nil
+	case datalog.BinaryGet:
+		return BinaryGet, nil
 	case datalog.BinaryTryOr:
 		return BinaryTryOr, nil
 	default:
@@ -998,6 +1115,10 @@ const (
 	TermTypeSet
 	// TermTypeNull is datalog v3.3; using it makes the block version 6.
 	TermTypeNull
+	// TermTypeArray and TermTypeMap are datalog v3.3; using them makes the
+	// block version 6.
+	TermTypeArray
+	TermTypeMap
 )
 
 type Term interface {
@@ -1085,6 +1206,53 @@ func (a Set) String() string {
 	}
 	sort.Strings(elts)
 	return fmt.Sprintf("{%s}", strings.Join(elts, ", "))
+}
+
+// Array is an ordered sequence of terms of any type (datalog v3.3).
+type Array []Term
+
+func (a Array) Type() TermType { return TermTypeArray }
+func (a Array) convert(symbols *datalog.SymbolTable) datalog.Term {
+	array := make(datalog.Array, len(a))
+	for i, e := range a {
+		array[i] = e.convert(symbols)
+	}
+	return array
+}
+func (a Array) String() string {
+	elts := make([]string, len(a))
+	for i, e := range a {
+		elts[i] = e.String()
+	}
+	return fmt.Sprintf("[%s]", strings.Join(elts, ", "))
+}
+
+// MapEntry is one key/value pair of a Map; the key is an Integer or a String.
+type MapEntry struct {
+	Key   Term
+	Value Term
+}
+
+// Map associates Integer or String keys with terms of any type (datalog
+// v3.3). Entry order does not matter; a key given twice keeps its last value.
+type Map []MapEntry
+
+func (m Map) Type() TermType { return TermTypeMap }
+
+func (m Map) convert(symbols *datalog.SymbolTable) datalog.Term {
+	entries := make([]datalog.MapEntry, len(m))
+	for i, e := range m {
+		entries[i] = datalog.MapEntry{Key: e.Key.convert(symbols), Value: e.Value.convert(symbols)}
+	}
+	return datalog.NewMap(entries...)
+}
+
+func (m Map) String() string {
+	entries := make([]string, len(m))
+	for i, e := range m {
+		entries[i] = fmt.Sprintf("%s: %s", e.Key, e.Value)
+	}
+	return fmt.Sprintf("{%s}", strings.Join(entries, ", "))
 }
 
 type PolicyKind byte

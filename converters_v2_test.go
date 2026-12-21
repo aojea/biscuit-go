@@ -803,6 +803,11 @@ func TestUnmarshalRejectsMissingRequiredFields(t *testing.T) {
 	value := &pb.Op{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Bool{Bool: true}}}}
 	unary := &pb.Op{Content: &pb.Op_Unary{Unary: &pb.OpUnary{}}}
 	binary := &pb.Op{Content: &pb.Op_Binary{Binary: &pb.OpBinary{}}}
+	integer := &pb.Term{Content: &pb.Term_Integer{Integer: 1}}
+	key := &pb.MapKey{Content: &pb.MapKey_Integer{Integer: 1}}
+	mapOf := func(entries ...*pb.MapEntry) *pb.Term {
+		return &pb.Term{Content: &pb.Term_Map{Map: &pb.Map{Entries: entries}}}
+	}
 
 	for name, block := range map[string]*pb.Block{
 		"unary operation without a kind":  expression(value, unary),
@@ -810,6 +815,10 @@ func TestUnmarshalRejectsMissingRequiredFields(t *testing.T) {
 		"operation without content":       expression(value, &pb.Op{}),
 		"value without content":           expression(&pb.Op{Content: &pb.Op_Value{Value: &pb.Term{}}}),
 		"set element without content":     fact(&pb.Term{Content: &pb.Term_Set{Set: &pb.TermSet{Set: []*pb.Term{{}}}}}),
+		"array element without content":   fact(&pb.Term{Content: &pb.Term_Array{Array: &pb.Array{Array: []*pb.Term{{}}}}}),
+		"map entry without a value":       fact(mapOf(&pb.MapEntry{Key: key})),
+		"map entry without a key":         fact(mapOf(&pb.MapEntry{Value: integer})),
+		"map key without content":         fact(mapOf(&pb.MapEntry{Key: &pb.MapKey{}, Value: integer})),
 		"operation without a kind in a closure": expression(value, &pb.Op{Content: &pb.Op_Closure{
 			Closure: &pb.OpClosure{Ops: []*pb.Op{value, unary}},
 		}}),

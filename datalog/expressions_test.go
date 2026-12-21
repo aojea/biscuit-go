@@ -1443,6 +1443,8 @@ func TestUnaryTypeOf(t *testing.T) {
 		{Bool(true), "bool"},
 		{Set{Bool(false), Bool(true)}, "set"},
 		{Null{}, "null"},
+		{Array{Integer(1)}, "array"},
+		{NewMap(MapEntry{syms.Insert("a"), Bool(true)}), "map"},
 	} {
 		expr := Expression{Value{tc.value}, UnaryOp{TypeOf{}}}
 		res, err := expr.Evaluate(nil, syms)
