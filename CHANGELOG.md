@@ -11,6 +11,7 @@
 - Add Datalog v3.3 `reject if`, `null`, the lenient `==` / `!=`, and `.type()` (Antonio Ojea)
 - Add Datalog v3.3 closures: `.any()` / `.all()`, the lazy `&&` / `||`, and `.try_or()` (Antonio Ojea)
 - Add Datalog v3.3 `Array`, `Map`, and `.get()` (Antonio Ojea)
+- Add Datalog v3.3 `extern::` function calls (`ExternFunc`, `WithExternFuncs`) (Antonio Ojea)
 
 ## Breaking changes
 

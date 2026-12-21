@@ -291,9 +291,9 @@ func (r Rule) variables() MatchedVariables {
 // for each, with its origin: the origins of the matched facts plus blockID,
 // the block the rule belongs to. It returns ErrWorldRunLimitTimeout once the
 // budget's deadline passes. A nil budget disables the limit.
-func (r Rule) apply(blockID BlockID, facts []factWithOrigin, syms *SymbolTable, budget *runBudget, emit func(Origin, Fact)) error {
+func (r Rule) apply(blockID BlockID, facts []factWithOrigin, syms *SymbolTable, externs ExternFuncs, budget *runBudget, emit func(Origin, Fact)) error {
 	return combine(r.variables(), r.Body, facts, budget, func(res match) (bool, error) {
-		ok, err := holds(r.Expressions, res.vars, syms, budget)
+		ok, err := holds(r.Expressions, res.vars, syms, externs, budget)
 		if err != nil || !ok {
 			return true, err
 		}
@@ -426,6 +426,18 @@ var (
 
 type WorldOption func(w *World)
 
+// WithExternFuncs registers the functions that extern::name calls resolve
+// to, in addition to the ones the world has. A function replaces an earlier
+// one that has its name.
+func WithExternFuncs(externs ExternFuncs) WorldOption {
+	return func(w *World) {
+		merged := make(ExternFuncs, len(w.externs)+len(externs))
+		maps.Copy(merged, w.externs)
+		maps.Copy(merged, externs)
+		w.externs = merged
+	}
+}
+
 func WithMaxFacts(maxFacts int) WorldOption {
 	return func(w *World) {
 		w.runLimits.maxFacts = maxFacts
@@ -477,6 +489,7 @@ type World struct {
 	// QueryMatchAll share. timed is false until the world is run.
 	deadline time.Time
 	timed    bool
+	externs  ExternFuncs
 	// clock is read by the run limits; nil means time.Now and tests inject a fake one
 	clock func() time.Time
 }
@@ -613,7 +626,7 @@ func (w *World) Run(syms *SymbolTable) error {
 				return ErrWorldRunLimitTimeout
 			}
 			visible := w.visibleFacts(sr.trusted)
-			err := sr.rule.apply(sr.blockID, visible, syms, budget, func(origin Origin, f Fact) {
+			err := sr.rule.apply(sr.blockID, visible, syms, w.externs, budget, func(origin Origin, f Fact) {
 				newFacts = append(newFacts, factWithOrigin{origin, f})
 			})
 			if err != nil {
@@ -671,7 +684,7 @@ func (w *World) Query(trusted TrustedOrigins, pred Predicate) *FactSet {
 // that was not run has no time limit.
 func (w *World) QueryRule(rule Rule, blockID BlockID, trusted TrustedOrigins, syms *SymbolTable) (*FactSet, error) {
 	newFacts := &FactSet{}
-	err := rule.apply(blockID, w.visibleFacts(trusted), syms, w.queryBudget(), func(_ Origin, f Fact) {
+	err := rule.apply(blockID, w.visibleFacts(trusted), syms, w.externs, w.queryBudget(), func(_ Origin, f Fact) {
 		newFacts.Insert(f)
 	})
 	if err != nil {
@@ -701,7 +714,7 @@ func (w *World) QueryMatch(rule Rule, trusted TrustedOrigins, syms *SymbolTable)
 	found := false
 	budget := w.queryBudget()
 	err := combine(rule.variables(), rule.Body, w.visibleFacts(trusted), budget, func(res match) (bool, error) {
-		ok, err := holds(rule.Expressions, res.vars, syms, budget)
+		ok, err := holds(rule.Expressions, res.vars, syms, w.externs, budget)
 		if err != nil {
 			return false, err
 		}
@@ -723,7 +736,7 @@ func (w *World) QueryMatchAll(rule Rule, trusted TrustedOrigins, syms *SymbolTab
 	budget := w.queryBudget()
 	err := combine(rule.variables(), rule.Body, w.visibleFacts(trusted), budget, func(res match) (bool, error) {
 		found = true
-		ok, err := holds(rule.Expressions, res.vars, syms, budget)
+		ok, err := holds(rule.Expressions, res.vars, syms, w.externs, budget)
 		if err != nil {
 			return false, err
 		}
@@ -763,6 +776,7 @@ func (w *World) Clone() *World {
 		facts:     facts,
 		rules:     slices.Clone(w.rules),
 		runLimits: w.runLimits,
+		externs:   w.externs,
 		clock:     w.clock,
 	}
 }
@@ -916,18 +930,19 @@ var ErrNotBool = errors.New("datalog: expression does not evaluate to a boolean"
 // the first one that is false. An expression that does not evaluate to a
 // boolean is an error (SPECIFICATIONS.md, "Execution"), not a non-match.
 //
-// A string that an expression makes, with + or .type(), gets a symbol for
-// this binding only: the table of the world does not grow with each result.
+// A string that an expression makes, with +, .type() or an extern function,
+// gets a symbol for this binding only: the table of the world does not grow
+// with each result.
 //
 // budget is the time limit of the run or of the query, for the closures of
 // the expressions. A nil budget is no limit.
-func holds(expressions []Expression, vars map[Variable]*Term, syms *SymbolTable, budget *runBudget) (bool, error) {
+func holds(expressions []Expression, vars map[Variable]*Term, syms *SymbolTable, externs ExternFuncs, budget *runBudget) (bool, error) {
 	if len(expressions) == 0 {
 		return true, nil
 	}
 	scratch := syms.scratch()
 	for _, e := range expressions {
-		res, err := e.evaluate(vars, scratch, budget)
+		res, err := e.evaluate(vars, scratch, externs, budget)
 		if err != nil {
 			return false, err
 		}

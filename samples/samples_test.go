@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -196,7 +197,6 @@ type Validation struct {
 // unsupported maps a sample that the library cannot check to the feature
 // that the sample needs. CheckSample skips these samples.
 var unsupported = map[string]string{
-	"test035_ffi.bc":                   "extern functions",
 	"test024_third_party.bc":           "third-party blocks",
 	"test026_public_keys_interning.bc": "third-party blocks",
 	"test037_secp256r1_third_party.bc": "third-party blocks",
@@ -282,11 +282,30 @@ func CompareBlocks(token biscuit.Biscuit, blocks []Block, t *testing.T) {
 	require.Equal(t, sample, rebuilt.Code())
 }
 
+// sampleExternFuncs mirrors the extern functions registered by the sample
+// generator (biscuit-rust examples/testcases.rs).
+var sampleExternFuncs = map[string]biscuit.ExternFunc{
+	"test": func(left biscuit.Term, right biscuit.Term) (biscuit.Term, error) {
+		if right == nil {
+			return left, nil
+		}
+		l, lok := left.(biscuit.String)
+		r, rok := right.(biscuit.String)
+		if !lok || !rok {
+			return nil, errors.New("unsupported operands")
+		}
+		if l == r {
+			return biscuit.String("equal strings"), nil
+		}
+		return biscuit.String("different strings"), nil
+	},
+}
+
 func CompareResult(root_key ed25519.PublicKey, filename string, token biscuit.Biscuit, v Validation, t *testing.T) {
 	p := parser.New()
 	authorizer_code, err := p.Authorizer(v.AuthorizerCode, nil)
 	require.NoError(t, err)
-	authorizer, err := token.AuthorizerFrom(biscuit.RootKey(root_key))
+	authorizer, err := token.AuthorizerFrom(biscuit.RootKey(root_key), biscuit.WithExternFuncs(sampleExternFuncs))
 
 	if err != nil {
 		CompareError(err, v.Result.Err, t)

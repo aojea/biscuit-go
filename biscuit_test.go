@@ -1068,6 +1068,63 @@ func TestAuthorizeStopsAtFirstMatch(t *testing.T) {
 	require.NoError(t, authorize([]int64{1}, func(a Authorizer) { a.AddPolicy(Policy{Kind: PolicyKindDeny, Queries: unbound}) }))
 }
 
+func TestBiscuitExternFuncs(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+
+	builder := NewBuilder(privateRoot)
+	require.NoError(t, builder.AddAuthorityFact(Fact{Predicate{Name: "user", IDs: []Term{String("alice")}}}))
+	require.NoError(t, builder.AddAuthorityCheck(Check{Queries: []Rule{{
+		Head: Predicate{Name: "query"},
+		Body: []Predicate{{Name: "user", IDs: []Term{Variable("u")}}},
+		Expressions: []Expression{
+			{Value{Variable("u")}, ExternUnary{Name: "known"}},
+			{Value{Variable("u")}, Value{String("alice")}, ExternBinary{Name: "same"}, Value{String("yes")}, BinaryHeterogeneousEqual},
+		},
+	}}}))
+	b, err := builder.Build()
+	require.NoError(t, err)
+	require.EqualValues(t, 6, b.authority.version)
+
+	deser, err := Unmarshal(mustSerialize(t, b))
+	require.NoError(t, err)
+	require.Contains(t, deser.String(), `check if user($u), $u.extern::known(), $u.extern::same("alice") == "yes"`)
+
+	funcs := map[string]ExternFunc{
+		"known": func(left Term, right Term) (Term, error) {
+			require.Nil(t, right)
+			return Bool(left == String("alice")), nil
+		},
+		"same": func(left Term, right Term) (Term, error) {
+			if left == right {
+				return String("yes"), nil
+			}
+			return String("no"), nil
+		},
+	}
+
+	ab, err := deser.AuthorizerFrom(RootKey(publicRoot), WithExternFuncs(funcs))
+	require.NoError(t, err)
+	ab.AddPolicy(DefaultAllowPolicy)
+	require.NoError(t, ab.Authorize())
+
+	// Without the functions the check fails with an execution error.
+	ab, err = deser.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	ab.AddPolicy(DefaultAllowPolicy)
+	err = ab.Authorize()
+	require.ErrorIs(t, err, ErrExecution)
+	require.ErrorIs(t, err, datalog.ErrUndefinedExtern)
+
+	// The functions of the world options and of the authorizer add up.
+	known := funcs["known"]
+	delete(funcs, "known")
+	ab, err = deser.AuthorizerFrom(RootKey(publicRoot), WithExternFuncs(funcs),
+		WithWorldOptions(datalog.WithExternFuncs(datalog.ExternFuncs{"known": wrapExternFunc(known)})))
+	require.NoError(t, err)
+	ab.AddPolicy(DefaultAllowPolicy)
+	require.NoError(t, ab.Authorize())
+}
+
 // null round-trips through a token, equals only itself under ==, and makes
 // the block v6.
 func TestBiscuitNull(t *testing.T) {

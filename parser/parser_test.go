@@ -1028,6 +1028,27 @@ func TestParseClosures(t *testing.T) {
 		biscuit.BinaryAny,
 	}, check.Queries[0].Expressions[0])
 
+	// Extern functions, unary and binary.
+	check, err = p.Check(`check if $x.extern::check(), $x.extern::compare("a") == "equal strings"`, nil)
+	require.NoError(t, err)
+	require.Equal(t, biscuit.Expression{
+		biscuit.Value{Term: biscuit.Variable("x")},
+		biscuit.ExternUnary{Name: "check"},
+	}, check.Queries[0].Expressions[0])
+	require.Equal(t, biscuit.Expression{
+		biscuit.Value{Term: biscuit.Variable("x")},
+		biscuit.Value{Term: biscuit.String("a")},
+		biscuit.ExternBinary{Name: "compare"},
+		biscuit.Value{Term: biscuit.String("equal strings")},
+		biscuit.BinaryHeterogeneousEqual,
+	}, check.Queries[0].Expressions[1])
+	_, err = p.Check(`check if $x.extern::()`, nil)
+	require.Error(t, err)
+	_, err = p.Check(`check if $x.unknown()`, nil)
+	require.Error(t, err)
+	_, err = p.Check(`check if $x.extern::f($p -> $p)`, nil)
+	require.ErrorContains(t, err, "does not take a closure")
+
 	// .try_or(): the receiver, with the method calls before it, becomes a
 	// closure; the fallback is an ordinary operand.
 	check, err = p.Check(`check if ($x === 12).try_or(true), $s.length().try_or(0) > 1`, nil)

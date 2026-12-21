@@ -28,14 +28,23 @@ var (
 type Expression []Op
 
 // Evaluate evaluates the expression with the variables bound to values.
+// It has no extern functions: an extern:: call fails with
+// ErrUndefinedExtern.
 func (e *Expression) Evaluate(values map[Variable]*Term, symbols *SymbolTable) (Term, error) {
-	return e.evaluate(values, symbols, nil)
+	return e.evaluate(values, symbols, nil, nil)
+}
+
+// EvaluateWith is Evaluate with extern functions: extern::name calls
+// resolve against externs.
+func (e *Expression) EvaluateWith(values map[Variable]*Term, symbols *SymbolTable, externs ExternFuncs) (Term, error) {
+	return e.evaluate(values, symbols, externs, nil)
 }
 
 // evaluate is Evaluate with the time limit of a run. Each closure that the
 // expression applies reports its work to budget, and the evaluation stops
 // with ErrWorldRunLimitTimeout after the deadline. A nil budget is no limit.
-func (e *Expression) evaluate(values map[Variable]*Term, symbols *SymbolTable, budget *runBudget) (Term, error) {
+// extern::name calls resolve against externs.
+func (e *Expression) evaluate(values map[Variable]*Term, symbols *SymbolTable, externs ExternFuncs, budget *runBudget) (Term, error) {
 	s := &stack{}
 
 	for _, op := range *e {
@@ -67,6 +76,9 @@ func (e *Expression) evaluate(values map[Variable]*Term, symbols *SymbolTable, b
 			}
 
 			res, err := op.(UnaryOp).Eval(v, symbols)
+			if ffi, ok := op.(UnaryOp).UnaryOpFunc.(Ffi); ok {
+				res, err = externs.call(symbols, ffi.Name, v, nil)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("datalog: expressions: unary eval failed: %w", err)
 			}
@@ -89,11 +101,14 @@ func (e *Expression) evaluate(values map[Variable]*Term, symbols *SymbolTable, b
 			case right.closure != nil && left.closure != nil:
 				return nil, errors.New("datalog: expressions: binary operator with two closures")
 			case right.closure != nil:
-				res, err = evalWithClosure(op.(BinaryOp), left.term, *right.closure, values, symbols, budget)
+				res, err = evalWithClosure(op.(BinaryOp), left.term, *right.closure, values, symbols, externs, budget)
 			case left.closure != nil:
-				res, err = evalWithClosure(op.(BinaryOp), right.term, *left.closure, values, symbols, budget)
+				res, err = evalWithClosure(op.(BinaryOp), right.term, *left.closure, values, symbols, externs, budget)
 			default:
 				res, err = op.(BinaryOp).Eval(left.term, right.term, symbols)
+				if ffi, ok := op.(BinaryOp).BinaryOpFunc.(FfiBinary); ok {
+					res, err = externs.call(symbols, ffi.Name, left.term, right.term)
+				}
 			}
 			if err != nil {
 				// The time limit is not an error of the expression.
@@ -127,7 +142,7 @@ func (e *Expression) evaluate(values map[Variable]*Term, symbols *SymbolTable, b
 // Each time the operator applies the closure, the work is reported to
 // budget: closures in closures on a collection stop with
 // ErrWorldRunLimitTimeout after the deadline.
-func evalWithClosure(op BinaryOp, left Term, closure Closure, values map[Variable]*Term, symbols *SymbolTable, budget *runBudget) (Term, error) {
+func evalWithClosure(op BinaryOp, left Term, closure Closure, values map[Variable]*Term, symbols *SymbolTable, externs ExternFuncs, budget *runBudget) (Term, error) {
 	f, ok := op.BinaryOpFunc.(ClosureOpFunc)
 	if !ok {
 		return nil, fmt.Errorf("datalog: %s does not take a closure", op.Print("", ""))
@@ -145,7 +160,7 @@ func evalWithClosure(op BinaryOp, left Term, closure Closure, values map[Variabl
 		if err := budget.tick(tupleCost); err != nil {
 			return nil, err
 		}
-		return closure.Body.evaluate(values, symbols, budget)
+		return closure.Body.evaluate(values, symbols, externs, budget)
 	})
 }
 
@@ -168,6 +183,9 @@ func (e *Expression) Print(symbols *SymbolTable) string {
 				return "<invalid expression: unary operation failed to pop value>"
 			}
 			res := op.(UnaryOp).Print(v)
+			if ffi, ok := op.(UnaryOp).UnaryOpFunc.(Ffi); ok {
+				res = fmt.Sprintf("%s.extern::%s()", v, symbols.Str(ffi.Name))
+			}
 			err = s.Push(res)
 			if err != nil {
 				return "<invalid expression: stack overflow>"
@@ -182,6 +200,9 @@ func (e *Expression) Print(symbols *SymbolTable) string {
 				return "<invalid expression: binary operation failed to pop left value>"
 			}
 			res := op.(BinaryOp).Print(left, right)
+			if ffi, ok := op.(BinaryOp).BinaryOpFunc.(FfiBinary); ok {
+				res = fmt.Sprintf("%s.extern::%s(%s)", left, symbols.Str(ffi.Name), right)
+			}
 			err = s.Push(res)
 			if err != nil {
 				return "<invalid expression: stack overflow>"
@@ -279,6 +300,8 @@ func (op UnaryOp) Print(value string) string {
 		out = fmt.Sprintf("%s.length()", value)
 	case UnaryTypeOf:
 		out = fmt.Sprintf("%s.type()", value)
+	case UnaryFfi:
+		out = fmt.Sprintf("%s.extern::<?>()", value)
 	default:
 		out = fmt.Sprintf("unknown(%s)", value)
 	}
@@ -296,9 +319,24 @@ const (
 	UnaryNegate UnaryOpType = iota
 	UnaryParens
 	UnaryLength
-	// UnaryTypeOf is datalog v3.3.
+	// UnaryTypeOf and UnaryFfi are datalog v3.3.
 	UnaryTypeOf
+	UnaryFfi
 )
+
+// Ffi is the unary extern::name() call; Name is the symbol of the function
+// name. It is evaluated by Expression.EvaluateWith, which holds the
+// registered functions.
+type Ffi struct {
+	Name String
+}
+
+func (Ffi) Type() UnaryOpType {
+	return UnaryFfi
+}
+func (Ffi) Eval(Term, *SymbolTable) (Term, error) {
+	return nil, ErrUndefinedExtern
+}
 
 // TypeOf is .type(): the name of the type of a value, as a String.
 type TypeOf struct{}
@@ -457,6 +495,8 @@ func (op BinaryOp) Print(left, right string) string {
 		out = fmt.Sprintf("%s.any(%s)", left, right)
 	case BinaryGet:
 		out = fmt.Sprintf("%s.get(%s)", left, right)
+	case BinaryFfi:
+		out = fmt.Sprintf("%s.extern::<?>(%s)", left, right)
 	case BinaryTryOr:
 		out = fmt.Sprintf("%s.try_or(%s)", left, right)
 	default:
@@ -503,8 +543,21 @@ const (
 	BinaryAll
 	BinaryAny
 	BinaryGet
+	BinaryFfi
 	BinaryTryOr
 )
+
+// FfiBinary is the binary extern::name(right) call; see Ffi.
+type FfiBinary struct {
+	Name String
+}
+
+func (FfiBinary) Type() BinaryOpType {
+	return BinaryFfi
+}
+func (FfiBinary) Eval(Term, Term, *SymbolTable) (Term, error) {
+	return nil, ErrUndefinedExtern
+}
 
 // LessThan returns true when left is less than right.
 // It requires left and right to have the same concrete type

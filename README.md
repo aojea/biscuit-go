@@ -20,6 +20,7 @@ version `MaxSchemaVersion`, with these datalog features:
 - `v3.3`: `reject if`, `null`, the lenient `==` and `!=`, `.type()`
 - `v3.3`: closures: the lazy `&&` and `||`, `.all()`, `.any()`, `.try_or()`
 - `v3.3`: arrays, maps, `.get()`
+- `v3.3`: `extern::` function calls, registered with `WithExternFuncs`
 
 Tokens may be signed with Ed25519 or ECDSA on P-256 (`secp256r1`). `Biscuit.AuthorizerFrom`
 takes a `RootKeyProvider` (`RootKey`, `RootKeysByID`, or your own function) for either key type;

@@ -458,6 +458,23 @@ func TestExpressionConvertV2(t *testing.T) {
 			},
 		},
 		{
+			Desc: "extern functions",
+			Input: datalog.Expression{
+				datalog.Value{ID: datalog.Variable(1)},
+				datalog.UnaryOp{UnaryOpFunc: datalog.Ffi{Name: datalog.String(1024)}},
+				datalog.Value{ID: datalog.Integer(1)},
+				datalog.BinaryOp{BinaryOpFunc: datalog.FfiBinary{Name: datalog.String(1025)}},
+			},
+			Expected: &pb.Expression{
+				Ops: []*pb.Op{
+					{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Variable{Variable: 1}}}},
+					{Content: &pb.Op_Unary{Unary: &pb.OpUnary{Kind: pb.OpUnary_Ffi.Enum(), FfiName: proto.Uint64(1024)}}},
+					{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Integer{Integer: 1}}}},
+					{Content: &pb.Op_Binary{Binary: &pb.OpBinary{Kind: pb.OpBinary_Ffi.Enum(), FfiName: proto.Uint64(1025)}}},
+				},
+			},
+		},
+		{
 			Desc: "try_or",
 			Input: datalog.Expression{
 				datalog.Closure{Params: []datalog.Variable{}, Body: datalog.Expression{datalog.Value{ID: datalog.Variable(1)}, datalog.UnaryOp{UnaryOpFunc: datalog.Length{}}}},
@@ -977,6 +994,51 @@ func TestBlockConvertCheckKindNeedsV4(t *testing.T) {
 		"v3 without a check kind":        {block(3, nil), true},
 		"v3 with the default check kind": {block(3, pb.Check_One.Enum()), false},
 		"v4 with the default check kind": {block(4, pb.Check_One.Enum()), true},
+	} {
+		_, err := protoBlockToTokenBlock(tc.block, nil)
+		if tc.valid && err != nil {
+			t.Errorf("%s: protoBlockToTokenBlock() = %v, want no error", desc, err)
+		}
+		if !tc.valid && err == nil {
+			t.Errorf("%s: protoBlockToTokenBlock() = nil, want an error", desc)
+		}
+	}
+}
+
+// The name of an extern function belongs to an extern operation: a regular
+// operation that carries one is refused, and an extern operation needs one.
+func TestBlockConvertExternName(t *testing.T) {
+	block := func(ops ...*pb.Op) *pb.Block {
+		return &pb.Block{
+			Version: proto.Uint32(6),
+			Symbols: []string{"name"},
+			Checks: []*pb.Check{{Queries: []*pb.Rule{{
+				Head:        &pb.Predicate{Name: proto.Uint64(0)},
+				Expressions: []*pb.Expression{{Ops: ops}},
+			}}}},
+		}
+	}
+	value := &pb.Op{Content: &pb.Op_Value{Value: &pb.Term{Content: &pb.Term_Bool{Bool: true}}}}
+	name := proto.Uint64(uint64(datalog.OFFSET))
+	unary := func(kind pb.OpUnary_Kind, ffi *uint64) *pb.Op {
+		return &pb.Op{Content: &pb.Op_Unary{Unary: &pb.OpUnary{Kind: kind.Enum(), FfiName: ffi}}}
+	}
+	binary := func(kind pb.OpBinary_Kind, ffi *uint64) *pb.Op {
+		return &pb.Op{Content: &pb.Op_Binary{Binary: &pb.OpBinary{Kind: kind.Enum(), FfiName: ffi}}}
+	}
+
+	for desc, tc := range map[string]struct {
+		block *pb.Block
+		valid bool
+	}{
+		"negate":                              {block(value, unary(pb.OpUnary_Negate, nil)), true},
+		"negate with an extern name":          {block(value, unary(pb.OpUnary_Negate, name)), false},
+		"unary extern function":               {block(value, unary(pb.OpUnary_Ffi, name)), true},
+		"unary extern function with no name":  {block(value, unary(pb.OpUnary_Ffi, nil)), false},
+		"strict equal":                        {block(value, value, binary(pb.OpBinary_Equal, nil)), true},
+		"strict equal with an extern name":    {block(value, value, binary(pb.OpBinary_Equal, name)), false},
+		"binary extern function":              {block(value, value, binary(pb.OpBinary_Ffi, name)), true},
+		"binary extern function with no name": {block(value, value, binary(pb.OpBinary_Ffi, nil)), false},
 	} {
 		_, err := protoBlockToTokenBlock(tc.block, nil)
 		if tc.valid && err != nil {

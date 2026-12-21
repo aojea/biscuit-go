@@ -135,13 +135,14 @@ func expressionsUseV33(expressions []datalog.Expression) bool {
 				return true
 			case datalog.UnaryOp:
 				switch op.UnaryOpFunc.Type() {
-				case datalog.UnaryTypeOf:
+				case datalog.UnaryTypeOf, datalog.UnaryFfi:
 					return true
 				}
 			case datalog.BinaryOp:
 				switch op.BinaryOpFunc.Type() {
 				case datalog.BinaryHeterogeneousEqual, datalog.BinaryHeterogeneousNotEqual,
-					datalog.BinaryLazyAnd, datalog.BinaryLazyOr, datalog.BinaryAll, datalog.BinaryAny:
+					datalog.BinaryLazyAnd, datalog.BinaryLazyOr, datalog.BinaryAll, datalog.BinaryAny,
+					datalog.BinaryFfi:
 					return true
 				}
 			}
@@ -314,8 +315,8 @@ func (b *Block) checkSymbols(symbols *datalog.SymbolTable) error {
 }
 
 // symbolChecker walks the content of a block looking for a reference to a
-// symbol its table does not have: the name of a predicate or of a variable,
-// or a string.
+// symbol its table does not have: the name of a predicate, of a variable or
+// of an extern function, or a string.
 type symbolChecker struct {
 	symbols *datalog.SymbolTable
 }
@@ -395,6 +396,14 @@ func (c symbolChecker) expression(e datalog.Expression) error {
 			}
 			if err == nil {
 				err = c.expression(op.Body)
+			}
+		case datalog.UnaryOp:
+			if ffi, ok := op.UnaryOpFunc.(datalog.Ffi); ok {
+				err = c.symbol(uint64(ffi.Name))
+			}
+		case datalog.BinaryOp:
+			if ffi, ok := op.BinaryOpFunc.(datalog.FfiBinary); ok {
+				err = c.symbol(uint64(ffi.Name))
 			}
 		}
 		if err != nil {
@@ -829,9 +838,39 @@ func fromDatalogUnaryOp(symbols *datalog.SymbolTable, dlUnary datalog.UnaryOp) (
 		return UnaryLength, nil
 	case datalog.UnaryTypeOf:
 		return UnaryTypeOf, nil
+	case datalog.UnaryFfi:
+		return ExternUnary{Name: symbols.Str(dlUnary.UnaryOpFunc.(datalog.Ffi).Name)}, nil
 	default:
 		return UnaryUndefined, fmt.Errorf("unsupported datalog unary op: %v", dlUnary.UnaryOpFunc.Type())
 	}
+}
+
+// ExternUnary is the datalog v3.3 call `$value.extern::name()` of a function
+// registered on the authorizer with WithExternFuncs; using it makes the block
+// version 6.
+type ExternUnary struct {
+	Name string
+}
+
+func (ExternUnary) Type() OpType {
+	return OpTypeUnary
+}
+func (op ExternUnary) convert(symbols *datalog.SymbolTable) datalog.Op {
+	return datalog.UnaryOp{UnaryOpFunc: datalog.Ffi{Name: symbols.Insert(op.Name)}}
+}
+
+// ExternBinary is the datalog v3.3 call `$left.extern::name($right)` of a
+// function registered on the authorizer with WithExternFuncs; using it makes
+// the block version 6.
+type ExternBinary struct {
+	Name string
+}
+
+func (ExternBinary) Type() OpType {
+	return OpTypeBinary
+}
+func (op ExternBinary) convert(symbols *datalog.SymbolTable) datalog.Op {
+	return datalog.BinaryOp{BinaryOpFunc: datalog.FfiBinary{Name: symbols.Insert(op.Name)}}
 }
 
 type binaryOpType byte
@@ -1003,6 +1042,8 @@ func fromDatalogBinaryOp(symbols *datalog.SymbolTable, dbBinary datalog.BinaryOp
 		return BinaryGet, nil
 	case datalog.BinaryTryOr:
 		return BinaryTryOr, nil
+	case datalog.BinaryFfi:
+		return ExternBinary{Name: symbols.Str(dbBinary.BinaryOpFunc.(datalog.FfiBinary).Name)}, nil
 	default:
 		return BinaryUndefined, fmt.Errorf("unsupported datalog binary op: %v", dbBinary.BinaryOpFunc.Type())
 	}

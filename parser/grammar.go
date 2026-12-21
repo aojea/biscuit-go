@@ -566,10 +566,13 @@ type Expr6 struct {
 }
 
 type OpExpr7 struct {
-	Operator   Operator    `Dot @("matches" | "starts_with" | "ends_with" | "contains" | "union" | "intersection" | "length" | "all" | "any" | "get" | "type" | "try_or")`
+	Operator   Operator    `Dot (@("matches" | "starts_with" | "ends_with" | "contains" | "union" | "intersection" | "length" | "all" | "any" | "get" | "type" | "try_or")`
+	Extern     string      `| @Ident)`
 	Closure    *ClosureArg `"(" (@@`
 	Expression *Expression `| @@)? ")"`
 }
+
+const externPrefix = "extern::"
 
 // ClosureArg is the `$p -> body` argument of .all() and .any().
 type ClosureArg struct {
@@ -833,6 +836,24 @@ func (e *OpExpr7) ToExpr(expr *biscuit.Expression, parameters ParametersMap) {
 }
 
 func (e *OpExpr7) toExpr(expr *biscuit.Expression, parameters ParametersMap) error {
+	if e.Extern != "" {
+		name := strings.TrimPrefix(e.Extern, externPrefix)
+		if name == "" || name == e.Extern {
+			return fmt.Errorf("parser: unknown method .%s()", e.Extern)
+		}
+		if e.Closure != nil {
+			return fmt.Errorf("parser: .%s() does not take a closure", e.Extern)
+		}
+		if e.Expression == nil {
+			*expr = append(*expr, biscuit.ExternUnary{Name: name})
+			return nil
+		}
+		if err := e.Expression.toExpr(expr, parameters); err != nil {
+			return err
+		}
+		*expr = append(*expr, biscuit.ExternBinary{Name: name})
+		return nil
+	}
 	switch e.Operator {
 	case OpLength, OpTypeOf:
 		if e.Closure != nil || e.Expression != nil {
