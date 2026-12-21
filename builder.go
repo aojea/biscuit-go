@@ -7,6 +7,7 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 
@@ -241,7 +242,14 @@ func (u *Unmarshaler) Unmarshal(serialized []byte) (*Biscuit, error) {
 		}
 
 		if sb.ExternalSignature != nil {
-			return nil, errors.New("biscuit: third-party blocks are not supported")
+			// A third-party block has its own tables and leaves the token's alone.
+			block, err := thirdPartyBlock(pbBlock, sb.ExternalSignature)
+			if err != nil {
+				return nil, err
+			}
+			blocks[i] = block
+			signedBy = sb.GetNextKey()
+			continue
 		}
 		block, err := protoBlockToTokenBlock(pbBlock, publicKeys)
 		if err != nil {
@@ -429,4 +437,28 @@ func (b *blockBuilder) Build() *Block {
 		scopes:     slices.Clone(b.scopes),
 		publicKeys: publicKeys,
 	}
+}
+
+// thirdPartyBlock converts a block signed by a third party: its scopes refer
+// to its own key table, and its version must be at least datalog v3.2.
+func thirdPartyBlock(pbBlock *pb.Block, ext *pb.ExternalSignature) (*Block, error) {
+	if pbBlock.GetVersion() < blockVersion3_2 {
+		return nil, fmt.Errorf("biscuit: failed to convert proto block to token block: third-party blocks require block version %d, got %d", blockVersion3_2, pbBlock.GetVersion())
+	}
+	block, err := protoBlockToTokenBlock(pbBlock, nil)
+	if err != nil {
+		return nil, err
+	}
+	externalKey, err := protoPublicKeyToTokenPublicKey(ext.GetPublicKey())
+	if err != nil {
+		return nil, err
+	}
+	block.externalKey = &externalKey
+	if err := block.checkNewSymbols(defaultSymbolTable); err != nil {
+		return nil, err
+	}
+	if err := block.checkSymbols(block.symbolTable(nil)); err != nil {
+		return nil, err
+	}
+	return block, nil
 }

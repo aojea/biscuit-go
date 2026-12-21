@@ -77,7 +77,8 @@ type biscuitOption interface {
 // signBlock signs marshalledBlock with signer, generating a fresh ephemeral
 // next-block key pair of algorithm nextAlg. previous contains all preceding
 // signed blocks in token order (empty when signing the authority block).
-func signBlock(signer crypto.Signer, nextAlg pb.PublicKey_Algorithm, marshalledBlock []byte, blockVersion uint32, rng io.Reader, previous ...*pb.SignedBlock) (*pb.SignedBlock, []byte, error) {
+// extSig is set for a third-party block and becomes part of the signed payload.
+func signBlock(signer crypto.Signer, nextAlg pb.PublicKey_Algorithm, marshalledBlock []byte, blockVersion uint32, extSig *pb.ExternalSignature, rng io.Reader, previous ...*pb.SignedBlock) (*pb.SignedBlock, []byte, error) {
 	signerAlg, err := validateSigner(signer)
 	if err != nil {
 		return nil, nil, err
@@ -95,13 +96,14 @@ func signBlock(signer crypto.Signer, nextAlg pb.PublicKey_Algorithm, marshalledB
 		return nil, nil, err
 	}
 
-	version := signatureVersion(signerAlg, nextKeyAlg, blockVersion, false, previous...)
+	version := signatureVersion(signerAlg, nextKeyAlg, blockVersion, extSig != nil, previous...)
 	signedBlock := &pb.SignedBlock{
 		Block: marshalledBlock,
 		NextKey: &pb.PublicKey{
 			Algorithm: &nextKeyAlg,
 			Key:       nextPubBytes,
 		},
+		ExternalSignature: extSig,
 	}
 	if version > signatureVersionV0 {
 		signedBlock.Version = &version
@@ -186,7 +188,7 @@ func newBiscuit(root crypto.Signer, baseSymbols *datalog.SymbolTable, authority 
 		return nil, err
 	}
 
-	signedBlock, nextSecret, err := signBlock(root, rootAlg, marshalledAuthority, authority.version, options.rng)
+	signedBlock, nextSecret, err := signBlock(root, rootAlg, marshalledAuthority, authority.version, nil, options.rng)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +268,7 @@ func (b *Biscuit) Append(rng io.Reader, block *Block) (*Biscuit, error) {
 	previous = append(previous, b.container.Authority)
 	previous = append(previous, b.container.Blocks...)
 
-	signedBlock, nextSecret, err := signBlock(signer, alg, marshalledBlock, block.version, rng, previous...)
+	signedBlock, nextSecret, err := signBlock(signer, alg, marshalledBlock, block.version, nil, rng, previous...)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +463,9 @@ func (b *Biscuit) verifySignatures(root crypto.PublicKey) error {
 			return err
 		}
 		if block.GetExternalSignature() != nil {
-			return errors.New("biscuit: external signatures are not supported")
+			if err := verifyExternalSignature(block, prev.GetSignature()); err != nil {
+				return err
+			}
 		}
 
 		currentAlg = block.GetNextKey().GetAlgorithm()
@@ -651,9 +655,15 @@ func (b *Biscuit) GetBlockID(fact Fact) (int, error) {
 		}
 	}
 
-	for i, b := range b.blocks {
-		for _, f := range *b.facts {
-			if f.Equal(datalogFact) {
+	for i, block := range b.blocks {
+		want := datalogFact
+		if block.externalKey != nil {
+			// A third-party block has its own symbol table: the searched
+			// fact is converted with a copy of it.
+			want = fact.Predicate.convert(block.symbolTable(b.symbols))
+		}
+		for _, f := range *block.facts {
+			if f.Equal(want) {
 				return i + 1, nil
 			}
 		}
@@ -710,7 +720,7 @@ func (b *Biscuit) RootKeyID() *uint32 {
 func (b *Biscuit) String() string {
 	blocks := make([]string, len(b.blocks))
 	for i, block := range b.blocks {
-		blocks[i] = block.String(b.symbols)
+		blocks[i] = block.String(block.symbolTable(b.symbols))
 	}
 
 	return fmt.Sprintf(`
@@ -728,7 +738,7 @@ Biscuit {
 func (b *Biscuit) Code() []string {
 	blocks := make([]string, len(b.blocks))
 	for i, block := range b.blocks {
-		blocks[i] = block.Code(b.symbols)
+		blocks[i] = block.Code(block.symbolTable(b.symbols))
 	}
 	return blocks
 }

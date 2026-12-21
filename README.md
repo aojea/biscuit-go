@@ -17,6 +17,7 @@ version `MaxSchemaVersion`, with these datalog features:
 - `v3.1`: `trusting` scopes (`authority`, `previous`, a public key)
 - `v3.1`: `check all`
 - `v3.1`: the operators `!==`, `&`, `|`, `^`, and negative integers
+- `v3.2`: third-party blocks
 - `v3.3`: `reject if`, `null`, the lenient `==` and `!=`, `.type()`
 - `v3.3`: closures: the lazy `&&` and `||`, `.all()`, `.any()`, `.try_or()`
 - `v3.3`: arrays, maps, `.get()`
@@ -90,6 +91,40 @@ if err != nil {
 }
 
 // attenuatedToken is a []byte, representing an attenuated token
+```
+
+#### Append a third-party block
+
+A third party signs a block for a token without seeing the token. Facts of that block are only
+visible to rules that trust the third party's key.
+
+```go
+// Token holder: build the request for the third party.
+request, err := b.ThirdPartyRequest()
+if err != nil {
+    panic(err)
+}
+requestBytes, _ := request.Serialize()
+
+// Third party: sign a block for that request with its own key.
+request, _ = biscuit.UnmarshalThirdPartyBlockRequest(requestBytes)
+blockBuilder := biscuit.NewThirdPartyBlockBuilder()
+blockBuilder.AddFact(biscuit.Fact{Predicate: biscuit.Predicate{Name: "group", IDs: []biscuit.Term{biscuit.String("admin")}}})
+contents, err := request.CreateBlock(thirdPartyPrivateKey, blockBuilder)
+if err != nil {
+    panic(err)
+}
+contentsBytes, _ := contents.Serialize()
+
+// Token holder: append the signed block.
+contents, _ = biscuit.UnmarshalThirdPartyBlockContents(contentsBytes)
+b, err = b.AppendThirdPartyBlock(nil, thirdPartyPublicKey, contents)
+if err != nil {
+    panic(err)
+}
+
+// A check trusting the third party's key sees group("admin"):
+//   check if group("admin") trusting ed25519/<hex of thirdPartyPublicKey>
 ```
 
 #### Verify a biscuit

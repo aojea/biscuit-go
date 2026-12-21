@@ -62,6 +62,11 @@ type authorizer struct {
 	// time it is run, once the scopes they default to are known.
 	rules []Rule
 
+	// blocksByKey maps the public key of a third-party block, as printed
+	// by datalog.PublicKey.String, to the blocks it signed; `trusting <key>`
+	// resolves to those blocks.
+	blocksByKey map[string][]datalog.BlockID
+
 	externs datalog.ExternFuncs
 
 	dirty bool
@@ -123,6 +128,7 @@ func NewVerifier(b *Biscuit, opts ...AuthorizerOption) (Authorizer, error) {
 		baseSymbols: defaultSymbolTable.Clone(),
 		checks:      []Check{},
 		policies:    []Policy{},
+		blocksByKey: map[string][]datalog.BlockID{},
 		externs:     datalog.ExternFuncs{},
 	}
 
@@ -130,6 +136,14 @@ func NewVerifier(b *Biscuit, opts ...AuthorizerOption) (Authorizer, error) {
 		opt(a)
 	}
 	datalog.WithExternFuncs(a.externs)(a.baseWorld)
+	if b != nil {
+		for i, block := range b.blocks {
+			if block.externalKey != nil {
+				key := block.externalKey.String()
+				a.blocksByKey[key] = append(a.blocksByKey[key], datalog.BlockID(i+1))
+			}
+		}
+	}
 
 	a.world = a.baseWorld.Clone()
 	a.symbols = a.baseSymbols.Clone()
@@ -179,7 +193,7 @@ func (v *authorizer) authorizerTrustedOrigins() datalog.TrustedOrigins {
 }
 
 func (v *authorizer) trustedOrigins(scopes []datalog.Scope, defaults datalog.TrustedOrigins, current datalog.BlockID) datalog.TrustedOrigins {
-	return datalog.TrustedOriginsFromScopes(scopes, defaults, current, nil)
+	return datalog.TrustedOriginsFromScopes(scopes, defaults, current, v.blocksByKey)
 }
 
 func (v *authorizer) AddCheck(check Check) {
@@ -228,7 +242,7 @@ func (v *authorizer) load() ([]datalog.TrustedOrigins, error) {
 	for i, block := range blocks {
 		for _, rule := range block.rules {
 			if rule.Validate() != nil {
-				debug := datalog.SymbolDebugger{SymbolTable: v.biscuit.symbols}
+				debug := datalog.SymbolDebugger{SymbolTable: block.symbolTable(v.biscuit.symbols)}
 				return nil, fmt.Errorf("%w: block %d: %s", ErrInvalidBlockRule, i, debug.Rule(rule))
 			}
 		}
@@ -254,7 +268,7 @@ func (v *authorizer) load() ([]datalog.TrustedOrigins, error) {
 	for i, block := range blocks {
 		blockID := datalog.BlockID(i)
 		blockTrusted[i] = v.trustedOrigins(block.scopes, datalog.DefaultTrustedOrigins(), blockID)
-		symbols := v.biscuit.symbols
+		symbols := block.symbolTable(v.biscuit.symbols)
 		for _, fact := range *block.facts {
 			f, err := fromDatalogFact(symbols, fact)
 			if err != nil {
@@ -303,7 +317,7 @@ func (v *authorizer) Authorize() error {
 
 	if v.biscuit != nil && v.biscuit.authority != nil {
 		for i, check := range v.biscuit.authority.checks {
-			ch, err := fromDatalogCheck(v.biscuit.symbols, check)
+			ch, err := fromDatalogCheck(v.biscuit.authority.symbolTable(v.biscuit.symbols), check)
 			if err != nil {
 				return fmt.Errorf("biscuit: verification failed: %s", err)
 			}
@@ -349,7 +363,7 @@ func (v *authorizer) Authorize() error {
 		for i, block := range v.biscuit.blocks {
 			blockID := datalog.BlockID(i + 1)
 			for j, check := range block.checks {
-				ch, err := fromDatalogCheck(v.biscuit.symbols, check)
+				ch, err := fromDatalogCheck(block.symbolTable(v.biscuit.symbols), check)
 				if err != nil {
 					return fmt.Errorf("biscuit: verification failed: %s", err)
 				}

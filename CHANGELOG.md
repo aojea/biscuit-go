@@ -12,6 +12,7 @@
 - Add Datalog v3.3 closures: `.any()` / `.all()`, the lazy `&&` / `||`, and `.try_or()` (Antonio Ojea)
 - Add Datalog v3.3 `Array`, `Map`, and `.get()` (Antonio Ojea)
 - Add Datalog v3.3 `extern::` function calls (`ExternFunc`, `WithExternFuncs`) (Antonio Ojea)
+- Add third-party blocks (Datalog v3.2): `ThirdPartyBlockRequest`, `ThirdPartyBlockContents`, `NewThirdPartyBlockBuilder`, and `Biscuit.AppendThirdPartyBlock` (Antonio Ojea)
 
 ## Breaking changes
 

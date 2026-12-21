@@ -23,6 +23,7 @@ const MaxSchemaVersion uint32 = 6
 const (
 	blockVersion3_0 uint32 = 3
 	blockVersion3_1 uint32 = 4
+	// blockVersion3_2 is the minimum for a third-party block.
 	blockVersion3_2 uint32 = 5
 	blockVersion3_3 uint32 = 6
 )
@@ -257,6 +258,21 @@ type Block struct {
 	// publicKeys are the keys the scopes of this block add to the key
 	// table of the token.
 	publicKeys []datalog.PublicKey
+	// externalKey is the key a third party signed the block with; nil for
+	// a first-party block. A third-party block has its own symbol and key
+	// tables, which the token tables do not include.
+	externalKey *datalog.PublicKey
+}
+
+// symbolTable is the table the content of the block refers to: the token's
+// for a first-party block, the defaults plus its own for a third-party block.
+func (b *Block) symbolTable(token *datalog.SymbolTable) *datalog.SymbolTable {
+	if b.externalKey == nil {
+		return token
+	}
+	symbols := defaultSymbolTable.Clone()
+	appendSymbols(symbols, b.symbols)
+	return symbols
 }
 
 // appendSymbols adds the symbols a block declares to table. The backing
@@ -267,10 +283,10 @@ func appendSymbols(table, declared *datalog.SymbolTable) {
 
 // checkNewSymbols verifies that the block declares only symbols that are
 // new: not a default symbol, not a symbol of table (the symbols of the
-// blocks before it), and not one that it declares two times. An
-// implementation that does not add such a symbol again gives the symbols
-// after it another index than one that does, so the block would not mean
-// the same for both.
+// blocks before it, none for a third-party block), and not one that it
+// declares two times. An implementation that does not add such a symbol
+// again gives the symbols after it another index than one that does, so the
+// block would not mean the same for both.
 func (b *Block) checkNewSymbols(table *datalog.SymbolTable) error {
 	known := make(map[string]struct{}, len(datalog.DEFAULT_SYMBOLS)+table.Len()+b.symbols.Len())
 	for _, s := range datalog.DEFAULT_SYMBOLS {
@@ -289,9 +305,10 @@ func (b *Block) checkNewSymbols(table *datalog.SymbolTable) error {
 }
 
 // checkSymbols verifies that the block only refers to symbols of the table
-// given: the default symbols, those of the blocks before it and its own. A
-// symbol that only a later block defines is refused, or that block would
-// decide what this one means.
+// given: the default symbols, those of the blocks before it and its own for
+// a first-party block; the default symbols and its own for a third-party
+// block. A symbol that only a later block defines is refused, or that block
+// would decide what this one means.
 func (b *Block) checkSymbols(symbols *datalog.SymbolTable) error {
 	c := symbolChecker{symbols}
 	for _, f := range *b.facts {

@@ -194,14 +194,6 @@ type Validation struct {
 	RevocationIds  []string `json:"revocation_ids"`
 }
 
-// unsupported maps a sample that the library cannot check to the feature
-// that the sample needs. CheckSample skips these samples.
-var unsupported = map[string]string{
-	"test024_third_party.bc":           "third-party blocks",
-	"test026_public_keys_interning.bc": "third-party blocks",
-	"test037_secp256r1_third_party.bc": "third-party blocks",
-}
-
 // maxBlockVersion returns the highest version of the blocks of a sample.
 func maxBlockVersion(c TestCase) uint32 {
 	var v uint32
@@ -223,9 +215,6 @@ func CheckSample(root_key ed25519.PublicKey, c TestCase, t *testing.T) {
 		_, err := biscuit.Unmarshal(b)
 		require.Error(t, err)
 		t.Skipf("block version %d > MaxSchemaVersion %d", v, biscuit.MaxSchemaVersion)
-	}
-	if reason, ok := unsupported[c.Filename]; ok {
-		t.Skipf("unsupported: %s", reason)
 	}
 
 	token, err := biscuit.Unmarshal(b)
