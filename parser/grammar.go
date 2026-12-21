@@ -64,6 +64,20 @@ func (s *StringLiteral) Capture(values []string) error {
 
 var stringUnescaper = strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\n`, "\n")
 
+// Integer is an int64 literal with an optional leading minus sign. The sign
+// is a separate token, so "1 -2" is still a subtraction, and the full text
+// is parsed so that the smallest int64 is accepted.
+type Integer int64
+
+func (i *Integer) Capture(values []string) error {
+	v, err := strconv.ParseInt(strings.Join(values, ""), 10, 64)
+	if err != nil {
+		return err
+	}
+	*i = Integer(v)
+	return nil
+}
+
 type Bool bool
 
 func (b *Bool) Capture(values []string) error {
@@ -317,7 +331,7 @@ type Term struct {
 	Bytes     *HexString     `| @@`
 	String    *StringLiteral `| @String`
 	Date      *string        `| @DateTime`
-	Integer   *int64         `| @Int`
+	Integer   *Integer       `| @("-"? Int)`
 	Bool      *Bool          `| @Bool`
 	Braces    *Braces        `| @@`
 }
@@ -380,6 +394,10 @@ const (
 	OpUnion
 	OpLength
 	OpNegate
+	OpNotEqual
+	OpBitwiseAnd
+	OpBitwiseOr
+	OpBitwiseXor
 )
 
 var operatorMap = map[string]Operator{
@@ -387,6 +405,8 @@ var operatorMap = map[string]Operator{
 	"-": OpSub, "*": OpMul, "/": OpDiv, "&&": OpAnd, "||": OpOr, "<=": OpLessOrEqual, ">=": OpGreaterOrEqual, "<": OpLessThan, ">": OpGreaterThan,
 	"==": OpEqual, "!": OpNegate, "contains": OpContains, "starts_with": OpPrefix, "ends_with": OpSuffix, "matches": OpMatches, "intersection": OpIntersection, "union": OpUnion, "length": OpLength,
 	"===": OpEqual,
+	"!==": OpNotEqual, "&": OpBitwiseAnd, "|": OpBitwiseOr, "^": OpBitwiseXor,
+	"!=": OpNotEqual,
 }
 
 func (o *Operator) Capture(s []string) error {
@@ -415,13 +435,45 @@ type OpExpr2 struct {
 }
 
 type Expr2 struct {
-	Left  *Expr3   `@@`
+	Left  *ExprXor `@@`
 	Right *OpExpr3 `@@?`
 }
 
 type OpExpr3 struct {
-	Operator Operator `@("<=" | ">=" | "<" | ">" | "===" | "==")`
-	Expr3    *Expr3   `@@`
+	Operator Operator `@("<=" | ">=" | "<" | ">" | "===" | "==" | "!==" | "!=")`
+	Expr3    *ExprXor `@@`
+}
+
+// Bitwise operators sit between comparisons and arithmetic, in the order of
+// the spec: ^ binds loosest, then |, then &.
+type ExprXor struct {
+	Left  *ExprBitOr   `@@`
+	Right []*OpExprXor `@@*`
+}
+
+type OpExprXor struct {
+	Operator Operator   `@("^")`
+	Expr     *ExprBitOr `@@`
+}
+
+type ExprBitOr struct {
+	Left  *ExprBitAnd    `@@`
+	Right []*OpExprBitOr `@@*`
+}
+
+type OpExprBitOr struct {
+	Operator Operator    `@("|")`
+	Expr     *ExprBitAnd `@@`
+}
+
+type ExprBitAnd struct {
+	Left  *Expr3          `@@`
+	Right []*OpExprBitAnd `@@*`
+}
+
+type OpExprBitAnd struct {
+	Operator Operator `@("&")`
+	Expr     *Expr3   `@@`
 }
 
 type Expr3 struct {
@@ -511,6 +563,51 @@ func (e *Expr2) toExpr(expr *biscuit.Expression, parameters ParametersMap) error
 	}
 	if e.Right != nil {
 		return e.Right.toExpr(expr, parameters)
+	}
+	return nil
+}
+
+func (e *ExprXor) toExpr(expr *biscuit.Expression, parameters ParametersMap) error {
+	if err := e.Left.toExpr(expr, parameters); err != nil {
+		return err
+	}
+	for _, op := range e.Right {
+		if err := op.Expr.toExpr(expr, parameters); err != nil {
+			return err
+		}
+		if err := op.Operator.toExpr(expr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *ExprBitOr) toExpr(expr *biscuit.Expression, parameters ParametersMap) error {
+	if err := e.Left.toExpr(expr, parameters); err != nil {
+		return err
+	}
+	for _, op := range e.Right {
+		if err := op.Expr.toExpr(expr, parameters); err != nil {
+			return err
+		}
+		if err := op.Operator.toExpr(expr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *ExprBitAnd) toExpr(expr *biscuit.Expression, parameters ParametersMap) error {
+	if err := e.Left.toExpr(expr, parameters); err != nil {
+		return err
+	}
+	for _, op := range e.Right {
+		if err := op.Expr.toExpr(expr, parameters); err != nil {
+			return err
+		}
+		if err := op.Operator.toExpr(expr); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -705,6 +802,14 @@ func (op *Operator) toExpr(expr *biscuit.Expression) error {
 		biscuit_op = biscuit.BinaryGreaterThan
 	case OpEqual:
 		biscuit_op = biscuit.BinaryEqual
+	case OpNotEqual:
+		biscuit_op = biscuit.BinaryNotEqual
+	case OpBitwiseAnd:
+		biscuit_op = biscuit.BinaryBitwiseAnd
+	case OpBitwiseOr:
+		biscuit_op = biscuit.BinaryBitwiseOr
+	case OpBitwiseXor:
+		biscuit_op = biscuit.BinaryBitwiseXor
 	case OpContains:
 		biscuit_op = biscuit.BinaryContains
 	case OpPrefix:

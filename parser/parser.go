@@ -39,7 +39,7 @@ var BiscuitLexerRules = []lexer.SimpleRule{
 	{Name: "Arrow", Pattern: `<-`},
 	{Name: "Or", Pattern: `\|\|`},
 	{Name: "And", Pattern: `&&`},
-	{Name: "Operator", Pattern: `===|==|>=|<=|>|<|\+|-|\*`},
+	{Name: "Operator", Pattern: `===|==|!==|!=|>=|<=|>|<|\+|-|\*`},
 	{Name: "Comment", Pattern: `//[^\n]*`},
 	// A string has three escapes. A string with another escape is a token
 	// of its own, which the parser refuses with a message about the escape.

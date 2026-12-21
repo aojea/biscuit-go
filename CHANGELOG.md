@@ -7,6 +7,7 @@
 - Check on `Unmarshal` the symbols that each block declares and uses, and keep duplicate facts in the builders (`ErrDuplicateFact` is no longer returned) (Antonio Ojea)
 - Add Datalog v3.1 `trusting` scopes (`authority`, `previous`, public keys) (Antonio Ojea)
 - Add Datalog v3.1 `check all` (Antonio Ojea)
+- Add the Datalog v3.1 operators `!==`, `&`, `|`, `^`, and negative integer literals (Antonio Ojea)
 
 ## Breaking changes
 
@@ -21,6 +22,7 @@
 - Refuse rules whose head has an unbound variable (`ErrInvalidBlockRule` in builders and authorizer even when the rule matches nothing; `ErrUnboundVariable` in `parser`) (Antonio Ojea)
 - `Unmarshal` refuses blocks with overlapping, duplicate, or undefined symbols (`ErrSymbolTableOverlap`, `ErrMissingSymbols`); `ErrDuplicateFact` is deprecated and is no longer returned (Antonio Ojea)
 - Add `AddScope` to `Authorizer` and `BlockBuilder`, add `AddAuthorityScope` to `Builder`, and raise `MaxSchemaVersion` to `4` (`SerializePolicies` now writes version `4`, which `v2.2.3` cannot load) (Antonio Ojea)
+- Update the exported `parser` participle AST structs for the precedence of the Datalog v3.1 operators (Antonio Ojea)
 
 # `v2.2.3`
 

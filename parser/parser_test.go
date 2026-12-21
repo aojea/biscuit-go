@@ -757,6 +757,8 @@ func TestParseNegationGroups(t *testing.T) {
 		`1 * !2 + 3`: {value(1), value(2), value(3), biscuit.BinaryAdd, biscuit.UnaryNegate, biscuit.BinaryMul},
 		// (!$a) == $b
 		`f($a, $b), !$a == $b`: {variable("a"), biscuit.UnaryNegate, variable("b"), biscuit.BinaryEqual},
+		// (!$a) & $b
+		`f($a, $b), !$a & $b`: {variable("a"), biscuit.UnaryNegate, variable("b"), biscuit.BinaryBitwiseAnd},
 		// !($a.length())
 		`f($a), !$a.length()`: {variable("a"), biscuit.UnaryLength, biscuit.UnaryNegate},
 		`!!true`:              {truth, biscuit.UnaryNegate, biscuit.UnaryNegate},
