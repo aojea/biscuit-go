@@ -1,11 +1,16 @@
 # Unreleased
 
 - Add ECDSA `secp256r1` (P-256) key support, signature payload version 1, `NewBuilderWithSigner` (supporting `crypto.Signer` and `crypto.MessageSigner`), and `RootKeyProvider` / `RootKey` / `RootKeysByID` / `Biscuit.AuthorizerFrom` using the Go 1.25 standard library `crypto` packages (Antonio Ojea)
+- Track the origin of each fact in `datalog.World` (Antonio Ojea)
 
 ## Breaking changes
 
 - Raise minimum Go version to 1.25 (`go.mod`) (Antonio Ojea)
 - Update protobuf schema to Biscuit spec v3.3 (`b3d3fe2`), removing the `V2` suffix from `pb` message and field names (`FactV2` -> `Fact`, `RuleV2` -> `Rule`, `CheckV2` -> `Check`, `PredicateV2` -> `Predicate`, `ExpressionV2` -> `Expression`, `TermV2` -> `Term`, `Block.{Facts,Rules,Checks}V2` -> `Block.{Facts,Rules,Checks}`, and `File_biscuit_proto` -> `File_schema_proto`). Wire format and root `biscuit` package API are unchanged (#206) (Antonio Ojea)
+- Update `datalog.World` methods (`AddFact`, `AddRule`, `Facts`, `Rules`, `Query`, `QueryRule`) for fact origin tracking and remove `World.QueryRuleWithError` and `Rule.Apply` (Antonio Ojea)
+- The run limits of an authorization (`datalog.WithMaxFacts`, `WithMaxIterations`, `WithMaxDuration`) apply to the whole token. Before, each block after the authority block was run with limits of its own, so a token with `n` blocks could use `n` times each limit (Antonio Ojea)
+- `Authorizer.Reset()` now clears all authorizer facts and derived facts even after a successful `Authorize()` (before, `Authorize()` overwrote the base world so facts persisted across `Reset()`) (Antonio Ojea)
+- `Authorizer.PrintWorld()` uses the Datalog origin layout (`// Facts:` / `// origin: [...]`) across all blocks and keeps rules after `Authorize()` (Antonio Ojea)
 
 # `v2.2.3`
 

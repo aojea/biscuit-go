@@ -225,51 +225,51 @@ func (e InvalidRuleError) Error() string {
 	return fmt.Sprintf("datalog: variable %d in head is missing from body and/or constraints", e.MissingVariable)
 }
 
-func (r Rule) Apply(facts *FactSet, newFacts *FactSet, syms *SymbolTable) error {
-	return r.apply(facts, newFacts, syms, nil)
-}
-
-// apply returns ErrWorldRunLimitTimeout once the budget's deadline passes. A nil budget disables the limit.
-func (r Rule) apply(facts *FactSet, newFacts *FactSet, syms *SymbolTable, budget *runBudget) error {
-	// extract all variables from the rule body
+// variables lists the variables of the body, unbound.
+func (r Rule) variables() MatchedVariables {
 	variables := make(MatchedVariables)
 	for _, predicate := range r.Body {
 		for _, term := range predicate.Terms {
-			v, ok := term.(Variable)
-			if !ok {
-				continue
+			if v, ok := term.(Variable); ok {
+				variables[v] = nil
 			}
-			variables[v] = nil
 		}
 	}
+	return variables
+}
 
-	combinations, err := combine(variables, r.Body, r.Expressions, facts, syms, budget)
-	if err != nil {
-		return err
-	}
+// apply derives the facts of the rule from the visible facts and calls emit
+// for each, with its origin: the origins of the matched facts plus blockID,
+// the block the rule belongs to. It returns ErrWorldRunLimitTimeout once the
+// budget's deadline passes. A nil budget disables the limit.
+func (r Rule) apply(blockID BlockID, facts []factWithOrigin, syms *SymbolTable, budget *runBudget, emit func(Origin, Fact)) error {
+	return combine(r.variables(), r.Body, facts, budget, func(res match) (bool, error) {
+		ok, err := holds(r.Expressions, res.vars, syms)
+		if err != nil || !ok {
+			return true, err
+		}
 
-	for _, res := range combinations {
 		predicate := r.Head.Clone()
 		for i, term := range predicate.Terms {
 			k, ok := term.(Variable)
 			if !ok {
 				continue
 			}
-			v, ok := res[k]
+			v, ok := res.vars[k]
 			if !ok {
-				return InvalidRuleError{r, k}
+				return false, InvalidRuleError{r, k}
 			}
 
 			predicate.Terms[i] = *v
 		}
-		// Insert scans newFacts, so materialising n facts is O(n²)
-		if err := budget.tick(len(*newFacts) + 1); err != nil {
-			return err
+		// emit does not scan for duplicates, Run pays for that when it merges;
+		// building the fact and its origin is charged like a binding
+		if err := budget.tick(tupleCost); err != nil {
+			return false, err
 		}
-		newFacts.Insert(Fact{predicate})
-	}
-
-	return nil
+		emit(res.origin.With(blockID), Fact{predicate})
+		return true, nil
+	})
 }
 
 type Check struct {
@@ -340,7 +340,7 @@ const (
 	tupleCost = 32
 )
 
-// tick is a no-op on a nil budget, so Rule.Apply and QueryRule pay only the nil check.
+// tick is a no-op on a nil budget, so a query without a time limit pays only the nil check.
 func (b *runBudget) tick(work int) error {
 	if b == nil {
 		return nil
@@ -381,22 +381,41 @@ func WithMaxDuration(maxDuration time.Duration) WorldOption {
 	}
 }
 
+type factWithOrigin struct {
+	origin Origin
+	fact   Fact
+}
+
+// originFacts is the set of facts sharing one origin.
+type originFacts struct {
+	origin Origin
+	facts  FactSet
+}
+
+type scopedRule struct {
+	blockID BlockID
+	trusted TrustedOrigins
+	rule    Rule
+}
+
+// World holds the facts and rules of an authorization, each fact with the
+// origin it derives from and each rule with the origins it trusts.
 type World struct {
-	facts *FactSet
-	rules []Rule
+	// facts is kept sorted by origin so that iteration is deterministic.
+	facts []originFacts
+	rules []scopedRule
 
 	runLimits runLimits
-	// clock is read by the run limits; nil means time.Now and tests inject a fake one
-	clock func() time.Time
-	// deadline is the end of the time limit of the last Run; QueryRule and
-	// QueryRuleWithError share it with Run.
+	// deadline is the time limit of the last Run, which QueryRule
+	// shares. timed is false until the world is run.
 	deadline time.Time
 	timed    bool
+	// clock is read by the run limits; nil means time.Now and tests inject a fake one
+	clock func() time.Time
 }
 
 func NewWorld(opts ...WorldOption) *World {
 	w := &World{
-		facts:     &FactSet{},
 		runLimits: defaultRunLimits,
 	}
 
@@ -407,24 +426,93 @@ func NewWorld(opts ...WorldOption) *World {
 	return w
 }
 
-func (w *World) AddFact(f Fact) {
-	w.facts.Insert(f)
+// AddFact adds a fact stated by the blocks of origin. Returns false when the
+// world already had it under that origin.
+func (w *World) AddFact(origin Origin, f Fact) bool {
+	return w.factsOf(origin).Insert(f)
 }
 
-func (w *World) Facts() *FactSet {
-	return w.facts
+// factsOf returns the facts of origin, adding the origin when the world has
+// none. The pointer is valid until the next origin is added.
+func (w *World) factsOf(origin Origin) *FactSet {
+	i, found := slices.BinarySearchFunc(w.facts, origin, func(of originFacts, o Origin) int {
+		return of.origin.Compare(o)
+	})
+	if !found {
+		w.facts = slices.Insert(w.facts, i, originFacts{origin: origin.With()})
+	}
+	return &w.facts[i].facts
 }
 
-func (w *World) AddRule(r Rule) {
-	w.rules = append(w.rules, r)
+// Facts returns the facts of the world grouped by origin, in origin order.
+func (w *World) Facts() []OriginFacts {
+	res := make([]OriginFacts, 0, len(w.facts))
+	for _, of := range w.facts {
+		if len(of.facts) == 0 {
+			continue
+		}
+		facts := make(FactSet, len(of.facts))
+		copy(facts, of.facts)
+		res = append(res, OriginFacts{Origin: of.origin.With(), Facts: facts})
+	}
+	return res
+}
+
+// OriginFacts is a group of facts sharing an origin.
+type OriginFacts struct {
+	Origin Origin
+	Facts  FactSet
+}
+
+func (w *World) factCount() int {
+	n := 0
+	for _, of := range w.facts {
+		n += len(of.facts)
+	}
+	return n
+}
+
+// visibleFacts flattens the facts whose origin is trusted.
+func (w *World) visibleFacts(trusted TrustedOrigins) []factWithOrigin {
+	return flattenTrusted(w.facts, trusted)
+}
+
+func flattenTrusted(groups []originFacts, trusted TrustedOrigins) []factWithOrigin {
+	var res []factWithOrigin
+	for _, of := range groups {
+		if !trusted.Contains(of.origin) {
+			continue
+		}
+		for _, f := range of.facts {
+			res = append(res, factWithOrigin{origin: of.origin, fact: f})
+		}
+	}
+	return res
+}
+
+// AddRule adds a rule from block blockID, reading the facts of the trusted
+// origins.
+func (w *World) AddRule(blockID BlockID, trusted TrustedOrigins, r Rule) {
+	w.rules = append(w.rules, scopedRule{blockID: blockID, trusted: trusted.With(), rule: r})
 }
 
 func (w *World) ResetRules() {
-	w.rules = make([]Rule, 0)
+	w.rules = nil
 }
 
-func (w *World) Rules() []Rule {
-	return w.rules
+// BlockRule is a rule with the block it belongs to.
+type BlockRule struct {
+	BlockID BlockID
+	Rule    Rule
+}
+
+// Rules returns the rules of the world with their block, in insertion order.
+func (w *World) Rules() []BlockRule {
+	res := make([]BlockRule, len(w.rules))
+	for i, sr := range w.rules {
+		res[i] = BlockRule{BlockID: sr.blockID, Rule: sr.rule}
+	}
+	return res
 }
 
 func (w *World) now() time.Time {
@@ -449,29 +537,38 @@ func (w *World) Run(syms *SymbolTable) error {
 		if w.now().After(deadline) {
 			return ErrWorldRunLimitTimeout
 		}
-		var newFacts FactSet
-		for _, r := range w.rules {
+		var newFacts []factWithOrigin
+		for _, sr := range w.rules {
 			if w.now().After(deadline) {
 				return ErrWorldRunLimitTimeout
 			}
-			if err := r.apply(w.facts, &newFacts, syms, budget); err != nil {
+			visible := w.visibleFacts(sr.trusted)
+			err := sr.rule.apply(sr.blockID, visible, syms, budget, func(origin Origin, f Fact) {
+				newFacts = append(newFacts, factWithOrigin{origin, f})
+			})
+			if err != nil {
 				return err
 			}
 		}
 
-		// Insert only appends, so a timeout during the merge rolls back to the
-		// previous iteration: the world never holds part of an iteration.
-		prevCount := len(*w.facts)
-		for _, f := range newFacts {
-			if err := budget.tick(len(*w.facts) + 1); err != nil {
-				*w.facts = (*w.facts)[:prevCount]
+		// The merge only appends to the facts of an origin or adds an origin,
+		// so the slice headers saved here still describe the previous
+		// iteration: restoring them on a timeout rolls the merge back, and the
+		// world never holds part of an iteration.
+		prevFacts := slices.Clone(w.facts)
+		prevCount := w.factCount()
+		for _, nf := range newFacts {
+			facts := w.factsOf(nf.origin)
+			// Insert scans the facts of the origin
+			if err := budget.tick(len(*facts) + 1); err != nil {
+				w.facts = prevFacts
 				return err
 			}
-			w.facts.Insert(f)
+			facts.Insert(nf.fact)
 		}
 
 		// last iteration did not generate any new facts, so we can stop here
-		newCount := len(*w.facts)
+		newCount := w.factCount()
 		if newCount == prevCount {
 			return nil
 		}
@@ -484,33 +581,30 @@ func (w *World) Run(syms *SymbolTable) error {
 	}
 }
 
-func (w *World) Query(pred Predicate) *FactSet {
+// Query returns the facts of the trusted origins matching the predicate,
+// where a variable in pred matches any non-variable term.
+func (w *World) Query(trusted TrustedOrigins, pred Predicate) *FactSet {
 	res := &FactSet{}
-	for _, f := range *w.facts {
-		if f.Match(pred) {
-			res.Insert(f)
+	for _, fo := range w.visibleFacts(trusted) {
+		if fo.fact.Match(pred) {
+			res.Insert(fo.fact)
 		}
 	}
 	return res
 }
 
-// QueryRule evaluates rule against the world's facts under the remaining
-// time limit of the last Run. Errors are discarded to preserve the v2 API;
-// use QueryRuleWithError when the caller needs to observe timeouts or
-// evaluation errors.
-func (w *World) QueryRule(rule Rule, syms *SymbolTable) *FactSet {
-	newFacts, err := w.QueryRuleWithError(rule, syms)
-	if err != nil {
-		return &FactSet{}
-	}
-	return newFacts
-}
-
-// QueryRuleWithError evaluates rule against the world's facts under the
-// remaining time limit of the last Run.
-func (w *World) QueryRuleWithError(rule Rule, syms *SymbolTable) (*FactSet, error) {
+// QueryRule returns the facts the rule, from block blockID, derives from the
+// facts of the trusted origins. An error from an expression (overflow,
+// division by zero, type mismatch) is returned rather than treated as a
+// non-match. After a Run, QueryRule has the time left of the run limit and
+// returns ErrWorldRunLimitTimeout if a join exceeds it; a world that was not
+// run has no time limit.
+func (w *World) QueryRule(rule Rule, blockID BlockID, trusted TrustedOrigins, syms *SymbolTable) (*FactSet, error) {
 	newFacts := &FactSet{}
-	if err := rule.apply(w.facts, newFacts, syms, w.queryBudget()); err != nil {
+	err := rule.apply(blockID, w.visibleFacts(trusted), syms, w.queryBudget(), func(_ Origin, f Fact) {
+		newFacts.Insert(f)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return newFacts, nil
@@ -534,14 +628,15 @@ func (w *World) queryBudget() *runBudget {
 }
 
 func (w *World) Clone() *World {
-	newFacts := slices.Clone(*w.facts)
+	facts := make([]originFacts, len(w.facts))
+	for i, of := range w.facts {
+		facts[i] = originFacts{origin: of.origin.With(), facts: slices.Clone(of.facts)}
+	}
 	return &World{
-		facts:     &newFacts,
+		facts:     facts,
 		rules:     slices.Clone(w.rules),
 		runLimits: w.runLimits,
 		clock:     w.clock,
-		deadline:  w.deadline,
-		timed:     w.timed,
 	}
 }
 
@@ -571,65 +666,75 @@ func (m MatchedVariables) Clone() MatchedVariables {
 	return res
 }
 
+// match is one binding of the variables of a rule body, with the origin of
+// the facts it was built from.
+type match struct {
+	origin Origin
+	vars   MatchedVariables
+}
+
+// combine enumerates the bindings of variables for which every predicate
+// matches a fact, in the order of the facts, and calls yield for each. yield
+// returns false to stop the enumeration: a check needs one binding, not all
+// of them. The expressions of the rule are for yield to evaluate.
 func combine(
 	variables MatchedVariables,
 	predicates []Predicate,
-	expressions []Expression,
-	facts *FactSet,
-	syms *SymbolTable,
+	facts []factWithOrigin,
 	budget *runBudget,
-) ([]MatchedVariables, error) {
-	var res []MatchedVariables
-
+	yield func(match) (bool, error),
+) error {
 	current := 0
 	indexes := make([]int, len(predicates))
 
 	// cannot apply a rule on an empty list of facts
-	if len(predicates) > 0 && len(*facts) == 0 {
-		return nil, nil
+	if len(predicates) > 0 && len(facts) == 0 {
+		return nil
 	}
 
 	// main loop
 	for {
-		if len(predicates) > 0 && len(*facts) > 0 {
+		if len(predicates) > 0 && len(facts) > 0 {
 			// look for the next matching set of facts
 			// current indicates which predicate we are looking at, and indexes contains
 			// a list of indexes in the facts list, for each predicate
 			// when we are done looking at a set of facts, the last index is incremented
 			// and if that one reached the max number of facts, the previous one, etc
 			for {
-				if (*facts)[indexes[current]].Match(predicates[current]) {
+				if facts[indexes[current]].fact.Match(predicates[current]) {
 					if current == len(predicates)-1 {
-						// extract and check variables, check expressions, send variables
+						// extract and check variables, send variables
 						break
 					} else {
 						current += 1
 						// a descent starts a scan of at most |facts| steps; ticking
 						// them here keeps the check out of the inner loop
-						if err := budget.tick(len(*facts)); err != nil {
-							return nil, err
+						if err := budget.tick(len(facts)); err != nil {
+							return err
 						}
 					}
 				} else {
 					// did not match, we either increase the current index or the previous one
 					// then we check again for a match
-					if !advanceIndexes(&current, &indexes, facts) {
-						return res, nil
+					if !advanceIndexes(&current, &indexes, len(facts)) {
+						return nil
 					}
 				}
 			}
 		}
 
-		// extract and check variables, check expressions, send variables
+		// extract and check variables, send variables
 		if err := budget.tick(tupleCost); err != nil {
-			return nil, err
+			return err
 		}
 		var vars = variables.Clone()
+		var origin Origin
 		var matching = true
 
 	match:
 		for i, pred := range predicates {
-			fact := (*facts)[indexes[i]]
+			fo := facts[indexes[i]]
+			origin = origin.Union(fo.origin)
 
 			for j := 0; j < len(pred.Terms); j++ {
 				term := pred.Terms[j]
@@ -637,7 +742,7 @@ func combine(
 				if !ok {
 					continue
 				}
-				v := fact.Terms[j]
+				v := fo.fact.Terms[j]
 				if !vars.Insert(k, v) {
 					matching = false
 					break match
@@ -647,49 +752,60 @@ func combine(
 		}
 
 		if matching {
-			if complete_vars := vars.Complete(); complete_vars != nil {
-				valid := true
-				if len(expressions) > 0 {
-					scratch := syms.scratch()
-					for _, e := range expressions {
-						r, err := e.Evaluate(complete_vars, scratch)
-						if err != nil {
-							return nil, err
-						}
-						if !r.Equal(Bool(true)) {
-							valid = false
-							break
-						}
-					}
-				}
-
-				if valid {
-					res = append(res, complete_vars)
-				}
-			} else {
+			complete_vars := vars.Complete()
+			if complete_vars == nil {
 				// if all predicates match but variables are not complete, it means
 				// variables appearing in the head do not appear in the body,
 				// so we should stop here because there's no way to get a correct match
-				return res, nil
+				return nil
+			}
+			more, err := yield(match{origin, complete_vars})
+			if err != nil {
+				return err
+			}
+			if !more {
+				return nil
 			}
 		}
 
 		// this was a rule or check with expressions but no predicates, no need to
 		// update the indexes, an single execution is enough
 		if len(predicates) == 0 {
-			return res, nil
+			return nil
 		}
 
 		// next index
-		if !advanceIndexes(&current, &indexes, facts) {
-			return res, nil
+		if !advanceIndexes(&current, &indexes, len(facts)) {
+			return nil
 		}
 	}
 }
 
-func advanceIndexes(current *int, indexes *[]int, facts *FactSet) bool {
+// holds evaluates the expressions of a rule for one binding, in order, up to
+// the first one that is not true.
+//
+// A string that an expression makes, with +, gets a symbol for this binding
+// only: the table of the world does not grow with each result.
+func holds(expressions []Expression, vars map[Variable]*Term, syms *SymbolTable) (bool, error) {
+	if len(expressions) == 0 {
+		return true, nil
+	}
+	scratch := syms.scratch()
+	for _, e := range expressions {
+		res, err := e.Evaluate(vars, scratch)
+		if err != nil {
+			return false, err
+		}
+		if !res.Equal(Bool(true)) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func advanceIndexes(current *int, indexes *[]int, factCount int) bool {
 	for i := *current; i >= 0; i-- {
-		if (*indexes)[i] < len(*facts)-1 {
+		if (*indexes)[i] < factCount-1 {
 			(*indexes)[i] += 1
 			break
 		} else {

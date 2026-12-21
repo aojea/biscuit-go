@@ -45,6 +45,262 @@ func TestAuthorizerAppliesOptions(t *testing.T) {
 	}
 }
 
+// The limits of a run are limits for the token: the facts and the rules of
+// all the blocks are in one run of the world. A holder of a token can append
+// blocks, so limits for each block would not limit the work of an
+// authorization. The time limit is a limit of the same run. This test uses
+// the two limits that do not depend on the speed of the machine.
+func TestAuthorizeRunLimitsCoverAllBlocks(t *testing.T) {
+	publicRoot, privateRoot, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// derive is the rule to($x) <- from($x).
+	derive := func(to, from string) Rule {
+		return Rule{
+			Head: Predicate{Name: to, IDs: []Term{Variable("x")}},
+			Body: []Predicate{{Name: from, IDs: []Term{Variable("x")}}},
+		}
+	}
+	appendBlock := func(t *testing.T, token *Biscuit, facts []Fact, rules []Rule) *Biscuit {
+		t.Helper()
+		block := token.CreateBlock()
+		for _, f := range facts {
+			if err := block.AddFact(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, r := range rules {
+			if err := block.AddRule(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		token, err := token.Append(rand.Reader, block.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	authorize := func(t *testing.T, token *Biscuit, limit datalog.WorldOption) error {
+		t.Helper()
+		a, err := token.Authorizer(publicRoot, WithWorldOptions(limit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.AddPolicy(DefaultAllowPolicy)
+		return a.Authorize()
+	}
+
+	t.Run("facts", func(t *testing.T) {
+		limit := datalog.WithMaxFacts(6)
+		token, err := NewBuilder(privateRoot).Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A block has 2 facts and a rule that makes 2 more: 4 facts.
+		token = appendBlock(t, token,
+			[]Fact{{Predicate{Name: "item", IDs: []Term{Integer(1)}}}, {Predicate{Name: "item", IDs: []Term{Integer(2)}}}},
+			[]Rule{derive("seen", "item")})
+		if err := authorize(t, token, limit); err != nil {
+			t.Fatalf("Authorize() with one block = %v, want no error", err)
+		}
+		// The second block is below the limit too. The two blocks are not.
+		token = appendBlock(t, token,
+			[]Fact{{Predicate{Name: "item", IDs: []Term{Integer(3)}}}, {Predicate{Name: "item", IDs: []Term{Integer(4)}}}},
+			[]Rule{derive("seen", "item")})
+		if err := authorize(t, token, limit); !errors.Is(err, datalog.ErrWorldRunLimitMaxFacts) {
+			t.Fatalf("Authorize() with two blocks = %v, want %v", err, datalog.ErrWorldRunLimitMaxFacts)
+		}
+	})
+
+	t.Run("iterations", func(t *testing.T) {
+		limit := datalog.WithMaxIterations(3)
+		// The authority block makes b, then c: 2 iterations, and one more
+		// that makes nothing.
+		builder := NewBuilder(privateRoot)
+		if err := builder.AddAuthorityFact(Fact{Predicate{Name: "a", IDs: []Term{Integer(1)}}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []Rule{derive("b", "a"), derive("c", "b")} {
+			if err := builder.AddAuthorityRule(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		token, err := builder.Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := authorize(t, token, limit); err != nil {
+			t.Fatalf("Authorize() with the authority block = %v, want no error", err)
+		}
+		// The block makes d from c, then e: 2 iterations more.
+		token = appendBlock(t, token, nil, []Rule{derive("d", "c"), derive("e", "d")})
+		if err := authorize(t, token, limit); !errors.Is(err, datalog.ErrWorldRunLimitMaxIterations) {
+			t.Fatalf("Authorize() with two blocks = %v, want %v", err, datalog.ErrWorldRunLimitMaxIterations)
+		}
+	})
+}
+
+// NewVerifier(nil) and NewVerifier(&Biscuit{}) evaluate authorizer content
+// without panicking.
+func TestNewVerifierNilToken(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tok  *Biscuit
+	}{
+		{"nil", nil},
+		{"empty", &Biscuit{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := NewVerifier(tc.tok)
+			if err != nil {
+				t.Fatalf("NewVerifier: %v", err)
+			}
+			a.AddFact(Fact{Predicate{Name: "user", IDs: []Term{String("alice")}}})
+			a.AddRule(Rule{
+				Head: Predicate{Name: "seen", IDs: []Term{Variable("x")}},
+				Body: []Predicate{{Name: "user", IDs: []Term{Variable("x")}}},
+			})
+			a.AddPolicy(Policy{
+				Kind:    PolicyKindAllow,
+				Queries: []Rule{{Head: Predicate{Name: "allow"}, Body: []Predicate{{Name: "seen", IDs: []Term{String("alice")}}}}},
+			})
+			if _, err := a.SerializePolicies(); err != nil {
+				t.Fatalf("SerializePolicies: %v", err)
+			}
+			res, err := a.Query(Rule{
+				Head: Predicate{Name: "q", IDs: []Term{Variable("x")}},
+				Body: []Predicate{{Name: "seen", IDs: []Term{Variable("x")}}},
+			})
+			if err != nil {
+				t.Fatalf("Query: %v", err)
+			}
+			if len(res) != 1 {
+				t.Fatalf("Query len = %d, want 1", len(res))
+			}
+			if err := a.Authorize(); err != nil {
+				t.Fatalf("Authorize: %v", err)
+			}
+			if got := a.PrintWorld(); !strings.Contains(got, `seen("alice")`) {
+				t.Fatalf("PrintWorld missing derived fact:\n%s", got)
+			}
+		})
+	}
+}
+
+// Reset drops the facts and derived facts of an earlier Authorize so a reused
+// authorizer does not leak facts from one request into the next.
+func TestAuthorizerResetClearsFacts(t *testing.T) {
+	publicRoot, privateRoot, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := NewBuilder(privateRoot).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		policy  Policy
+		wantErr error
+	}{
+		{"after allow", DefaultAllowPolicy, nil},
+		{"after deny", DefaultDenyPolicy, ErrPolicyDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := token.Authorizer(publicRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.AddFact(Fact{Predicate{Name: "user", IDs: []Term{String("alice")}}})
+			a.AddPolicy(tc.policy)
+			if err := a.Authorize(); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("first Authorize() = %v, want %v", err, tc.wantErr)
+			}
+
+			a.Reset()
+			a.AddFact(Fact{Predicate{Name: "user", IDs: []Term{String("bob")}}})
+			a.AddPolicy(Policy{
+				Kind:    PolicyKindAllow,
+				Queries: []Rule{{Head: Predicate{Name: "allow"}, Body: []Predicate{{Name: "user", IDs: []Term{String("alice")}}}}},
+			})
+			if err := a.Authorize(); !errors.Is(err, ErrNoMatchingPolicy) {
+				t.Fatalf("second Authorize() = %v, want %v (alice must not persist across Reset)", err, ErrNoMatchingPolicy)
+			}
+		})
+	}
+}
+
+// SerializePolicies saves only the symbols of the authorizer's own content,
+// not the symbols of the token.
+func TestSerializePoliciesExcludesTokenSymbols(t *testing.T) {
+	publicRoot, privateRoot, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := NewBuilder(privateRoot)
+	if err := b.AddAuthorityFact(Fact{Predicate{Name: "token_secret_pred", IDs: []Term{String("token_secret_val")}}}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := b.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := token.Authorizer(publicRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.AddFact(Fact{Predicate{Name: "auth_pred", IDs: []Term{String("auth_val")}}})
+	a.AddPolicy(DefaultAllowPolicy)
+
+	raw, err := a.SerializePolicies()
+	if err != nil {
+		t.Fatalf("SerializePolicies: %v", err)
+	}
+	if strings.Contains(string(raw), "token_secret") {
+		t.Fatalf("SerializePolicies leaked token symbols into serialized policies")
+	}
+	a2, err := token.Authorizer(publicRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a2.LoadPolicies(raw); err != nil {
+		t.Fatalf("LoadPolicies: %v", err)
+	}
+	if err := a2.Authorize(); err != nil {
+		t.Fatalf("Authorize after LoadPolicies: %v", err)
+	}
+}
+
+// The world prints the rules of the authorizer as soon as they are added,
+// as it does for its facts: before the world is run, and for a rule that
+// is added after a run. Each rule is printed one time.
+func TestPrintWorldRulesBeforeRun(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+	token, err := NewBuilder(privateRoot).Build()
+	require.NoError(t, err)
+	rule := func(name string) Rule {
+		return Rule{
+			Head: Predicate{Name: name, IDs: []Term{Variable("r")}},
+			Body: []Predicate{{Name: "resource", IDs: []Term{Variable("r")}}},
+		}
+	}
+
+	a, err := token.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	a.AddFact(Fact{Predicate{Name: "resource", IDs: []Term{String("file1")}}})
+	a.AddRule(rule("first"))
+	a.AddPolicy(DefaultAllowPolicy)
+	require.Equal(t, 1, strings.Count(a.PrintWorld(), "first($r) <- resource($r);"))
+
+	require.NoError(t, a.Authorize())
+	a.AddRule(rule("second"))
+	world := a.PrintWorld()
+	require.Equal(t, 1, strings.Count(world, "first($r) <- resource($r);"))
+	require.Equal(t, 1, strings.Count(world, "second($r) <- resource($r);"))
+}
+
 func TestAuthorizerTimeLimitAppliesToChecksPoliciesAndQuery(t *testing.T) {
 	publicRoot, privateRoot, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -160,6 +416,54 @@ func TestVerifierDefaultPolicy(t *testing.T) {
 	v.Reset()
 	v.AddPolicy(DefaultAllowPolicy)
 	require.NoError(t, v.Authorize())
+}
+
+// An authorizer that is used again runs the rules of the token one time, and
+// Reset removes the rules that were added for the run before it.
+func TestAuthorizerReuse(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+
+	variable := Variable("x")
+	rule := func(head, body string) Rule {
+		return Rule{
+			Head: Predicate{Name: head, IDs: []Term{variable}},
+			Body: []Predicate{{Name: body, IDs: []Term{variable}}},
+		}
+	}
+	builder := NewBuilder(privateRoot)
+	require.NoError(t, builder.AddAuthorityFact(Fact{Predicate{Name: "value", IDs: []Term{Integer(1)}}}))
+	require.NoError(t, builder.AddAuthorityRule(rule("token_rule", "value")))
+	b, err := builder.Build()
+	require.NoError(t, err)
+
+	v, err := b.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	rules := func() []string {
+		var res []string
+		for _, r := range v.(*authorizer).world.Rules() {
+			res = append(res, r.Rule.Head.Name.String())
+		}
+		return res
+	}
+	name := func(s string) string {
+		return v.(*authorizer).symbols.Sym(s).String()
+	}
+
+	v.AddRule(rule("first_run", "value"))
+	v.AddPolicy(DefaultAllowPolicy)
+	require.NoError(t, v.Authorize())
+	require.ElementsMatch(t, []string{name("first_run"), name("token_rule")}, rules())
+
+	// A second call does not add the rules again.
+	require.NoError(t, v.Authorize())
+	require.ElementsMatch(t, []string{name("first_run"), name("token_rule")}, rules())
+
+	v.Reset()
+	require.Empty(t, rules())
+	v.AddRule(rule("second_run", "value"))
+	v.AddPolicy(DefaultAllowPolicy)
+	require.NoError(t, v.Authorize())
+	require.ElementsMatch(t, []string{name("second_run"), name("token_rule")}, rules())
 }
 
 func TestVerifierPolicies(t *testing.T) {
@@ -284,7 +588,9 @@ func TestVerifierSerializeLoad(t *testing.T) {
 	require.NoError(t, v2.LoadPolicies(s))
 
 	require.Equal(t, v1.(*authorizer).world.Facts(), v2.(*authorizer).world.Facts())
-	require.Equal(t, v1.(*authorizer).world.Rules(), v2.(*authorizer).world.Rules())
+	// Rules stay with the authorizer until the world is run.
+	require.Len(t, v1.(*authorizer).rules, 1)
+	require.Equal(t, v1.(*authorizer).rules, v2.(*authorizer).rules)
 	require.Equal(t, v1.(*authorizer).checks, v2.(*authorizer).checks)
 	require.Equal(t, v1.(*authorizer).policies, v2.(*authorizer).policies)
 }
@@ -364,6 +670,47 @@ func TestLoadPoliciesKeepsSymbols(t *testing.T) {
 	}
 }
 
+func TestAuthorizerQueryTimeout(t *testing.T) {
+	publicRoot, privateRoot, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	builder := NewBuilder(privateRoot)
+	for i := range 200 {
+		if err := builder.AddAuthorityFact(Fact{Predicate{Name: "q", IDs: []Term{Integer(i)}}}); err != nil {
+			t.Fatalf("add fact: %v", err)
+		}
+	}
+	token, err := builder.Build()
+	if err != nil {
+		t.Fatalf("build token: %v", err)
+	}
+
+	auth, err := token.AuthorizerFrom(RootKey(publicRoot), WithWorldOptions(datalog.WithMaxDuration(10*time.Millisecond)))
+	if err != nil {
+		t.Fatalf("authorizer: %v", err)
+	}
+
+	query := Rule{
+		Head: Predicate{Name: "out", IDs: []Term{Variable("a")}},
+		Body: []Predicate{
+			{Name: "q", IDs: []Term{Variable("a")}},
+			{Name: "q", IDs: []Term{Variable("b")}},
+			{Name: "q", IDs: []Term{Variable("c")}},
+			{Name: "none", IDs: []Term{Variable("d")}},
+		},
+	}
+
+	start := time.Now()
+	_, err = auth.Query(query)
+	if !errors.Is(err, datalog.ErrWorldRunLimitTimeout) {
+		t.Fatalf("Query: got %v, want %v", err, datalog.ErrWorldRunLimitTimeout)
+	}
+	if time.Since(start) >= time.Second {
+		t.Fatalf("Query took too long: %v", time.Since(start))
+	}
+}
+
 // Query runs on the same authority content as Authorize: it sees authority
 // facts and rules before Authorize is called, and authority rules still apply
 // to facts added after Authorize.
@@ -422,6 +769,62 @@ func TestAuthorizerQueryLoadsToken(t *testing.T) {
 	a.AddFact(Fact{Predicate{Name: "resource", IDs: []Term{String("file2")}}})
 	if got, want := queryRights(a), []string{`"file1"`, `"file2"`}; !slices.Equal(got, want) {
 		t.Fatalf("Query after Authorize = %v, want %v", got, want)
+	}
+}
+
+// The checks and the policies share the time limit of the rules
+// (WithMaxDuration). A check or a policy with a join
+// that is too long stops with the timeout of the run limits, which is not
+// an execution error: in the authorizer, in the authority block and in a
+// block that is appended to the token.
+func TestAuthorizeTimeLimitOnChecksAndPolicies(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+	// a($x), b($x), c($x) has no match: the join reads each combination of
+	// the facts, which takes much more time than the default limit.
+	const n = 60
+	names := []string{"a", "b", "c"}
+	join := Rule{Head: Predicate{Name: "query"}}
+	for _, name := range names {
+		join.Body = append(join.Body, Predicate{Name: name, IDs: []Term{Variable("x")}})
+	}
+	check := Check{Queries: []Rule{join}}
+	newBuilder := func() Builder {
+		builder := NewBuilder(privateRoot)
+		for i, name := range names {
+			for j := range n {
+				require.NoError(t, builder.AddAuthorityFact(Fact{Predicate{Name: name, IDs: []Term{Integer(i*n + j)}}}))
+			}
+		}
+		return builder
+	}
+	token, err := newBuilder().Build()
+	require.NoError(t, err)
+	builder := newBuilder()
+	require.NoError(t, builder.AddAuthorityCheck(check))
+	withAuthorityCheck, err := builder.Build()
+	require.NoError(t, err)
+	block := token.CreateBlock()
+	require.NoError(t, block.AddCheck(check))
+	withBlockCheck, err := token.Append(rand.Reader, block.Build())
+	require.NoError(t, err)
+
+	for name, testCase := range map[string]struct {
+		token *Biscuit
+		add   func(Authorizer)
+	}{
+		"authorizer check": {token, func(a Authorizer) { a.AddCheck(check) }},
+		"authority check":  {withAuthorityCheck, func(Authorizer) {}},
+		"block check":      {withBlockCheck, func(Authorizer) {}},
+		"policy":           {token, func(a Authorizer) { a.AddPolicy(Policy{Kind: PolicyKindDeny, Queries: check.Queries}) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, err := testCase.token.AuthorizerFrom(RootKey(publicRoot))
+			require.NoError(t, err)
+			testCase.add(a)
+			a.AddPolicy(DefaultAllowPolicy)
+			err = a.Authorize()
+			require.ErrorIs(t, err, datalog.ErrWorldRunLimitTimeout)
+		})
 	}
 }
 
