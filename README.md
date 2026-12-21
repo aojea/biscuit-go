@@ -17,6 +17,7 @@ version `MaxSchemaVersion`, with these datalog features:
 - `v3.1`: `trusting` scopes (`authority`, `previous`, a public key)
 - `v3.1`: `check all`
 - `v3.1`: the operators `!==`, `&`, `|`, `^`, and negative integers
+- `v3.3`: `reject if`, `null`, the lenient `==` and `!=`, `.type()`
 
 Tokens may be signed with Ed25519 or ECDSA on P-256 (`secp256r1`). `Biscuit.AuthorizerFrom`
 takes a `RootKeyProvider` (`RootKey`, `RootKeysByID`, or your own function) for either key type;

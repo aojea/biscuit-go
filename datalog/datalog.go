@@ -25,6 +25,8 @@ const (
 	TermTypeBytes
 	TermTypeBool
 	TermTypeSet
+	// TermTypeNull is datalog v3.3.
+	TermTypeNull
 )
 
 // Term is a value in a predicate. Implementations are value types and
@@ -46,6 +48,7 @@ var (
 	_ Term = Bytes(nil)
 	_ Term = Bool(false)
 	_ Term = Set(nil)
+	_ Term = Null{}
 )
 
 // Set is a set of terms. NewSet makes it with each element once. The order
@@ -176,6 +179,14 @@ func (b Bool) Equal(t Term) bool { c, ok := t.(Bool); return ok && b == c }
 func (b Bool) String() string {
 	return fmt.Sprintf("%t", b)
 }
+
+// Null is the absence of a value (datalog v3.3). It equals only itself;
+// `==` with another type is false, `===` is a type error.
+type Null struct{}
+
+func (Null) Type() TermType    { return TermTypeNull }
+func (Null) Equal(t Term) bool { _, ok := t.(Null); return ok }
+func (Null) String() string    { return "null" }
 
 type Predicate struct {
 	Name  String
@@ -314,6 +325,8 @@ const (
 	// CheckKindAll passes when one query has at least one match and every
 	// match of that query satisfies its expressions.
 	CheckKindAll
+	// CheckKindReject (`reject if`) passes when no query has a match.
+	CheckKindReject
 )
 
 type Check struct {
@@ -895,8 +908,8 @@ var ErrNotBool = errors.New("datalog: expression does not evaluate to a boolean"
 // the first one that is false. An expression that does not evaluate to a
 // boolean is an error (SPECIFICATIONS.md, "Execution"), not a non-match.
 //
-// A string that an expression makes, with +, gets a symbol for this binding
-// only: the table of the world does not grow with each result.
+// A string that an expression makes, with + or .type(), gets a symbol for
+// this binding only: the table of the world does not grow with each result.
 func holds(expressions []Expression, vars map[Variable]*Term, syms *SymbolTable) (bool, error) {
 	if len(expressions) == 0 {
 		return true, nil

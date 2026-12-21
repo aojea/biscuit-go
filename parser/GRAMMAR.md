@@ -4,7 +4,7 @@ This document describes the currently supported Datalog grammar.
 
 ## Term
 
-Represents a Datalog type, can be one of: parameter, variable, integer, string, date, bytes, boolean, or set.
+Represents a Datalog type, can be one of: parameter, variable, integer, string, date, bytes, boolean, null, or set.
 
 - parameter is delimited by curly brackets: `{param}`. Those are replaced by actual values before evaluation.
 - variable is prefixed with a `$` sign followed by a string or an unsigned 32bit base-10 integer,  e.g. `$0` or `$variable1`
@@ -13,6 +13,7 @@ Represents a Datalog type, can be one of: parameter, variable, integer, string, 
 - date is RFC3339 encoded, e.g. `2006-01-02T15:04:05Z`
 - bytes is an hexadecimal encoded string, prefixed with a `hex:` sequence
 - boolean is either `true` or `false`
+- null is the absence of a value, written `null` (datalog v3.3); `$x == null` tests for it
 - set is a sequence of any of the above types, except variable, between braces, e.g. `{"file1", "file2"}`; the empty set is `{,}` (sets cannot be nested)
 
 ## Predicate
@@ -74,6 +75,11 @@ Integer literals are signed 64-bit; an operation that overflows is an execution 
 - Intersection: `$set.intersection({"a"})`
 - Length: `$set.length()`
 
+### Any value (datalog v3.3)
+
+- Type name: `$x.type()` returns one of `"integer"`, `"string"`, `"date"`, `"bytes"`, `"bool"`,
+  `"set"` or `"null"`, e.g. `$x.type() == "integer"`
+
 ### Operators precedence
 
 The operators have the following precedence (highest to lowest):
@@ -95,7 +101,7 @@ The operators have the following precedence (highest to lowest):
 `!$a == $b` is `(!$a) == $b`.
 
 `===` and `!==` are the strict comparisons: comparing values of different types is an error.
-`==` and `!=` are other ways to write them.
+`==` and `!=` compare across types (datalog v3.3): values of different types are not equal.
 
 Parentheses can be used to force precedence (or to make it explicit).
 
@@ -115,12 +121,13 @@ e.g. `right($file, "read") <- resource($file), owner($user, $file), $user == "us
 
 # Check
 
-A check starts with `check if` or `check all`, followed by one or more rule bodies,
+A check starts with `check if`, `check all` or `reject if`, followed by one or more rule bodies,
 separated with ` or `.
 
 `check if` passes when one of the bodies has at least one match. `check all` passes when one of the
 bodies has at least one match and every match of that body satisfies its expressions, e.g.
-`check all operation($op), allowed_operations($allowed), $allowed.contains($op)`.
+`check all operation($op), allowed_operations($allowed), $allowed.contains($op)`. `reject if`
+passes when none of the bodies has a match.
 
 A check and a policy stop at their first match (`check all` at the first match that does not satisfy
 the expressions): the facts after it are not read. The order in which the facts are read is not

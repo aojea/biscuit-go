@@ -173,7 +173,7 @@ func (b *builderOptions) Build() (*Biscuit, error) {
 			rules:   rules,
 			checks:  checks,
 			context: b.context,
-			version: schemaVersion(scopes, rules, checks),
+			version: schemaVersion(facts, scopes, rules, checks),
 
 			scopes:     scopes,
 			publicKeys: scopeKeys(scopes, rules, checks),
@@ -424,7 +424,7 @@ func (b *blockBuilder) Build() *Block {
 		rules:   rules,
 		checks:  checks,
 		context: b.context,
-		version: schemaVersion(b.scopes, rules, checks),
+		version: schemaVersion(facts, b.scopes, rules, checks),
 
 		scopes:     slices.Clone(b.scopes),
 		publicKeys: publicKeys,

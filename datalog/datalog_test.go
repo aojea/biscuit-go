@@ -890,12 +890,13 @@ func TestExpressionStringIsTemporary(t *testing.T) {
 	syms := &SymbolTable{}
 	x, y := syms.Insert("x"), syms.Insert("y")
 	value := syms.Insert("value")
-	// value($v), !("x" + "y" == $v)
+	// value($v), !("x" + "y" == $v), $v.type() !== "x"
 	rule := Rule{
 		Head: Predicate{syms.Insert("ok"), []Term{Variable(0)}},
 		Body: []Predicate{{value, []Term{Variable(0)}}},
 		Expressions: []Expression{
 			{Value{x}, Value{y}, BinaryOp{Add{}}, Value{Variable(0)}, BinaryOp{Equal{}}, UnaryOp{Negate{}}},
+			{Value{Variable(0)}, UnaryOp{TypeOf{}}, Value{x}, BinaryOp{NotEqual{}}},
 		},
 	}
 	w := NewWorld(WithMaxDuration(time.Minute))

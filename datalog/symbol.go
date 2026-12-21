@@ -279,6 +279,8 @@ func (d SymbolDebugger) Check(c Check) string {
 	switch c.Kind {
 	case CheckKindAll:
 		kind = "check all"
+	case CheckKindReject:
+		kind = "reject if"
 	}
 	return fmt.Sprintf("%s %s", kind, strings.Join(queries, " or "))
 }

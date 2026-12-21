@@ -14,19 +14,42 @@ import (
 	"github.com/eclipse-biscuit/biscuit-go/v2/datalog"
 )
 
-// Block versions this library accepts: 3 is datalog v3.0, 4 is datalog v3.1.
+// Block versions this library accepts: 3 is datalog v3.0, 4 is datalog v3.1,
+// 5 is datalog v3.2, 6 is datalog v3.3.
 const MinSchemaVersion uint32 = 3
-const MaxSchemaVersion uint32 = 4
+const MaxSchemaVersion uint32 = 6
 
 // Block versions, by the datalog release that introduced them.
 const (
 	blockVersion3_0 uint32 = 3
 	blockVersion3_1 uint32 = 4
+	blockVersion3_2 uint32 = 5
+	blockVersion3_3 uint32 = 6
 )
 
 // schemaVersion is the lowest block version able to carry the given content:
 // the version that a new block declares.
-func schemaVersion(scopes []datalog.Scope, rules []datalog.Rule, checks []datalog.Check) uint32 {
+func schemaVersion(facts datalog.FactSet, scopes []datalog.Scope, rules []datalog.Rule, checks []datalog.Check) uint32 {
+	for _, f := range facts {
+		if predicateUsesV33(f.Predicate) {
+			return blockVersion3_3
+		}
+	}
+	for _, c := range checks {
+		if c.Kind == datalog.CheckKindReject {
+			return blockVersion3_3
+		}
+		for _, q := range c.Queries {
+			if ruleUsesV33(q) {
+				return blockVersion3_3
+			}
+		}
+	}
+	for _, r := range rules {
+		if ruleUsesV33(r) {
+			return blockVersion3_3
+		}
+	}
 	if hasScopes(scopes, rules, checks) {
 		return blockVersion3_1
 	}
@@ -46,6 +69,72 @@ func schemaVersion(scopes []datalog.Scope, rules []datalog.Rule, checks []datalo
 		}
 	}
 	return blockVersion3_0
+}
+
+// ruleUsesV33 reports whether a rule uses a datalog v3.3 feature in its
+// predicates or expressions.
+func ruleUsesV33(r datalog.Rule) bool {
+	if predicateUsesV33(r.Head) {
+		return true
+	}
+	for _, p := range r.Body {
+		if predicateUsesV33(p) {
+			return true
+		}
+	}
+	return expressionsUseV33(r.Expressions)
+}
+
+// predicateUsesV33 reports whether a predicate holds a term type introduced
+// in datalog v3.3.
+func predicateUsesV33(p datalog.Predicate) bool {
+	for _, t := range p.Terms {
+		if termIsV33(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// termIsV33 reports whether a term is null, also as an element of a set.
+func termIsV33(t datalog.Term) bool {
+	switch t := t.(type) {
+	case datalog.Null:
+		return true
+	case datalog.Set:
+		for _, e := range t {
+			if termIsV33(e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// expressionsUseV33 reports whether an expression uses an operator or a
+// term introduced in datalog v3.3.
+func expressionsUseV33(expressions []datalog.Expression) bool {
+	for _, e := range expressions {
+		for _, op := range e {
+			switch op := op.(type) {
+			case datalog.Value:
+				if termIsV33(op.ID) {
+					return true
+				}
+			case datalog.UnaryOp:
+				switch op.UnaryOpFunc.Type() {
+				case datalog.UnaryTypeOf:
+					return true
+				}
+			case datalog.BinaryOp:
+				switch op.BinaryOpFunc.Type() {
+				case datalog.BinaryHeterogeneousEqual, datalog.BinaryHeterogeneousNotEqual:
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // containsV31Op reports whether an expression uses an operator introduced
@@ -366,6 +455,8 @@ func fromDatalogID(symbols *datalog.SymbolTable, id datalog.Term) (Term, error) 
 		a = Bytes(id.(datalog.Bytes))
 	case datalog.TermTypeBool:
 		a = Bool(id.(datalog.Bool))
+	case datalog.TermTypeNull:
+		a = Null{}
 	case datalog.TermTypeSet:
 		setIDs := id.(datalog.Set)
 		set := make(Set, 0, len(setIDs))
@@ -543,6 +634,8 @@ const (
 	UnaryNegate
 	UnaryParens
 	UnaryLength
+	// UnaryTypeOf is datalog v3.3; using it makes the block version 6.
+	UnaryTypeOf
 )
 
 func (UnaryOp) Type() OpType {
@@ -556,6 +649,8 @@ func (op UnaryOp) convert(symbols *datalog.SymbolTable) datalog.Op {
 		return datalog.UnaryOp{UnaryOpFunc: datalog.Parens{}}
 	case UnaryLength:
 		return datalog.UnaryOp{UnaryOpFunc: datalog.Length{}}
+	case UnaryTypeOf:
+		return datalog.UnaryOp{UnaryOpFunc: datalog.TypeOf{}}
 	default:
 		panic(fmt.Sprintf("biscuit: cannot convert invalid unary op type: %v", op))
 	}
@@ -569,6 +664,8 @@ func fromDatalogUnaryOp(symbols *datalog.SymbolTable, dlUnary datalog.UnaryOp) (
 		return UnaryParens, nil
 	case datalog.UnaryLength:
 		return UnaryLength, nil
+	case datalog.UnaryTypeOf:
+		return UnaryTypeOf, nil
 	default:
 		return UnaryUndefined, fmt.Errorf("unsupported datalog unary op: %v", dlUnary.UnaryOpFunc.Type())
 	}
@@ -602,6 +699,9 @@ const (
 	BinaryBitwiseOr
 	BinaryBitwiseXor
 	BinaryNotEqual
+	// Datalog v3.3 operators; using one makes the block version 6.
+	BinaryHeterogeneousEqual
+	BinaryHeterogeneousNotEqual
 )
 
 func (BinaryOp) Type() OpType {
@@ -651,6 +751,10 @@ func (op BinaryOp) convert(symbols *datalog.SymbolTable) datalog.Op {
 		return datalog.BinaryOp{BinaryOpFunc: datalog.BitwiseXor{}}
 	case BinaryNotEqual:
 		return datalog.BinaryOp{BinaryOpFunc: datalog.NotEqual{}}
+	case BinaryHeterogeneousEqual:
+		return datalog.BinaryOp{BinaryOpFunc: datalog.HeterogeneousEqual{}}
+	case BinaryHeterogeneousNotEqual:
+		return datalog.BinaryOp{BinaryOpFunc: datalog.HeterogeneousNotEqual{}}
 	default:
 		panic(fmt.Sprintf("biscuit: cannot convert invalid binary op type: %v", op))
 	}
@@ -700,6 +804,10 @@ func fromDatalogBinaryOp(symbols *datalog.SymbolTable, dbBinary datalog.BinaryOp
 		return BinaryBitwiseXor, nil
 	case datalog.BinaryNotEqual:
 		return BinaryNotEqual, nil
+	case datalog.BinaryHeterogeneousEqual:
+		return BinaryHeterogeneousEqual, nil
+	case datalog.BinaryHeterogeneousNotEqual:
+		return BinaryHeterogeneousNotEqual, nil
 	default:
 		return BinaryUndefined, fmt.Errorf("unsupported datalog binary op: %v", dbBinary.BinaryOpFunc.Type())
 	}
@@ -715,12 +823,17 @@ const (
 	// and every match of that query satisfies its expressions. Requires a
 	// datalog v3.1 block (version 4).
 	CheckKindAll
+	// CheckKindReject (`reject if`) passes when no query has a match.
+	// Requires a datalog v3.3 block (version 6).
+	CheckKindReject
 )
 
 func (k CheckKind) convert() datalog.CheckKind {
 	switch k {
 	case CheckKindAll:
 		return datalog.CheckKindAll
+	case CheckKindReject:
+		return datalog.CheckKindReject
 	default:
 		return datalog.CheckKindOne
 	}
@@ -730,6 +843,8 @@ func fromDatalogCheckKind(k datalog.CheckKind) CheckKind {
 	switch k {
 	case datalog.CheckKindAll:
 		return CheckKindAll
+	case datalog.CheckKindReject:
+		return CheckKindReject
 	default:
 		return CheckKindOne
 	}
@@ -803,6 +918,8 @@ const (
 	TermTypeBytes
 	TermTypeBool
 	TermTypeSet
+	// TermTypeNull is datalog v3.3; using it makes the block version 6.
+	TermTypeNull
 )
 
 type Term interface {
@@ -859,6 +976,15 @@ func (b Bool) convert(symbols *datalog.SymbolTable) datalog.Term {
 	return datalog.Bool(b)
 }
 func (b Bool) String() string { return fmt.Sprintf("%t", b) }
+
+// Null is the absence of a value (datalog v3.3).
+type Null struct{}
+
+func (Null) Type() TermType { return TermTypeNull }
+func (Null) convert(symbols *datalog.SymbolTable) datalog.Term {
+	return datalog.Null{}
+}
+func (Null) String() string { return "null" }
 
 type Set []Term
 

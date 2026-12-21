@@ -342,6 +342,9 @@ func (v *authorizer) Authorize() error {
 // checkPasses evaluates the queries of a check from block blockID: the check
 // passes when one of its queries does. Each query reads the facts of its own
 // scopes, or of defaults.
+//
+// `reject if` fails when one of its queries has a match: it passes when
+// none has.
 func (v *authorizer) checkPasses(c datalog.Check, blockID datalog.BlockID, defaults datalog.TrustedOrigins) (bool, error) {
 	for _, query := range c.Queries {
 		trusted := v.trustedOrigins(query.Scopes, defaults, blockID)
@@ -359,9 +362,17 @@ func (v *authorizer) checkPasses(c datalog.Check, blockID datalog.BlockID, defau
 		if err != nil {
 			return false, err
 		}
+		if matched && c.Kind == datalog.CheckKindReject {
+			return false, nil
+		}
 		if matched {
 			return true, nil
 		}
+	}
+	if c.Kind == datalog.CheckKindReject {
+		// No query has a match. A check without queries fails, whatever
+		// its kind.
+		return len(c.Queries) > 0, nil
 	}
 	return false, nil
 }
@@ -444,7 +455,7 @@ func (v *authorizer) LoadPolicies(authorizerPolicies []byte) error {
 	}
 
 	switch pbPolicies.GetVersion() {
-	case blockVersion3_0, blockVersion3_1:
+	case blockVersion3_0, blockVersion3_1, blockVersion3_2, blockVersion3_3:
 		return v.loadPoliciesV2(pbPolicies)
 	default:
 		return fmt.Errorf("verifier: unsupported policies version %d", pbPolicies.GetVersion())

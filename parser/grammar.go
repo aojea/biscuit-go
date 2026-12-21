@@ -295,6 +295,8 @@ func (k *CheckKind) Capture(values []string) error {
 		*k = CheckKind(biscuit.CheckKindOne)
 	case "check all":
 		*k = CheckKind(biscuit.CheckKindAll)
+	case "reject if":
+		*k = CheckKind(biscuit.CheckKindReject)
 	default:
 		return fmt.Errorf("parser: invalid check kind %q", values)
 	}
@@ -302,7 +304,7 @@ func (k *CheckKind) Capture(values []string) error {
 }
 
 type Check struct {
-	Kind    CheckKind     `@("check if" | "check all")`
+	Kind    CheckKind     `@("check if" | "check all" | "reject if")`
 	Queries []*CheckQuery `@@ ( "or" @@ )*`
 }
 
@@ -333,6 +335,7 @@ type Term struct {
 	Date      *string        `| @DateTime`
 	Integer   *Integer       `| @("-"? Int)`
 	Bool      *Bool          `| @Bool`
+	Null      bool           `| @"null"`
 	Braces    *Braces        `| @@`
 }
 
@@ -398,15 +401,19 @@ const (
 	OpBitwiseAnd
 	OpBitwiseOr
 	OpBitwiseXor
+	OpHeterogeneousEqual
+	OpHeterogeneousNotEqual
+	OpTypeOf
 )
 
 var operatorMap = map[string]Operator{
 	"+": OpAdd,
 	"-": OpSub, "*": OpMul, "/": OpDiv, "&&": OpAnd, "||": OpOr, "<=": OpLessOrEqual, ">=": OpGreaterOrEqual, "<": OpLessThan, ">": OpGreaterThan,
-	"==": OpEqual, "!": OpNegate, "contains": OpContains, "starts_with": OpPrefix, "ends_with": OpSuffix, "matches": OpMatches, "intersection": OpIntersection, "union": OpUnion, "length": OpLength,
+	"==": OpHeterogeneousEqual, "!": OpNegate, "contains": OpContains, "starts_with": OpPrefix, "ends_with": OpSuffix, "matches": OpMatches, "intersection": OpIntersection, "union": OpUnion, "length": OpLength,
 	"===": OpEqual,
 	"!==": OpNotEqual, "&": OpBitwiseAnd, "|": OpBitwiseOr, "^": OpBitwiseXor,
-	"!=": OpNotEqual,
+	"!=":   OpHeterogeneousNotEqual,
+	"type": OpTypeOf,
 }
 
 func (o *Operator) Capture(s []string) error {
@@ -510,7 +517,7 @@ type Expr6 struct {
 }
 
 type OpExpr7 struct {
-	Operator   Operator    `Dot @("matches" | "starts_with" | "ends_with" | "contains" | "union" | "intersection" | "length")`
+	Operator   Operator    `Dot @("matches" | "starts_with" | "ends_with" | "contains" | "union" | "intersection" | "length" | "type")`
 	Expression *Expression `"(" @@? ")"`
 }
 
@@ -758,14 +765,18 @@ func (e *OpExpr7) ToExpr(expr *biscuit.Expression, parameters ParametersMap) {
 }
 
 func (e *OpExpr7) toExpr(expr *biscuit.Expression, parameters ParametersMap) error {
-	if e.Operator == OpLength {
+	switch e.Operator {
+	case OpLength, OpTypeOf:
 		if e.Expression != nil {
-			return errors.New("parser: .length() takes no arguments")
+			return errors.New("parser: unary method takes no arguments")
 		}
-	} else {
+	default:
 		if e.Expression == nil {
 			return errors.New("parser: method requires one expression argument")
 		}
+	}
+	switch {
+	case e.Expression != nil:
 		if err := e.Expression.toExpr(expr, parameters); err != nil {
 			return err
 		}
@@ -804,6 +815,10 @@ func (op *Operator) toExpr(expr *biscuit.Expression) error {
 		biscuit_op = biscuit.BinaryEqual
 	case OpNotEqual:
 		biscuit_op = biscuit.BinaryNotEqual
+	case OpHeterogeneousEqual:
+		biscuit_op = biscuit.BinaryHeterogeneousEqual
+	case OpHeterogeneousNotEqual:
+		biscuit_op = biscuit.BinaryHeterogeneousNotEqual
 	case OpBitwiseAnd:
 		biscuit_op = biscuit.BinaryBitwiseAnd
 	case OpBitwiseOr:
@@ -820,6 +835,8 @@ func (op *Operator) toExpr(expr *biscuit.Expression) error {
 		biscuit_op = biscuit.BinaryRegex
 	case OpLength:
 		biscuit_op = biscuit.UnaryLength
+	case OpTypeOf:
+		biscuit_op = biscuit.UnaryTypeOf
 	case OpIntersection:
 		biscuit_op = biscuit.BinaryIntersection
 	case OpUnion:
@@ -892,6 +909,8 @@ func (a *Term) ToBiscuit(parameters ParametersMap) (biscuit.Term, error) {
 		biscuitTerm = biscuit.Bytes(b)
 	case a.Bool != nil:
 		biscuitTerm = biscuit.Bool(*a.Bool)
+	case a.Null:
+		biscuitTerm = biscuit.Null{}
 	case a.Braces != nil:
 		t, err := a.Braces.ToBiscuit(parameters)
 		if err != nil {

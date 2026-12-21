@@ -1007,6 +1007,7 @@ func TestAuthorizeExecutionError(t *testing.T) {
 	for _, add := range []func(Authorizer){
 		func(a Authorizer) { a.AddCheck(Check{Queries: notBool}) },
 		func(a Authorizer) { a.AddCheck(Check{Kind: CheckKindAll, Queries: notBool}) },
+		func(a Authorizer) { a.AddCheck(Check{Kind: CheckKindReject, Queries: notBool}) },
 		func(a Authorizer) { a.AddPolicy(Policy{Kind: PolicyKindDeny, Queries: notBool}) },
 	} {
 		ab, err = plain.AuthorizerFrom(RootKey(publicRoot))
@@ -1049,6 +1050,7 @@ func TestAuthorizeStopsAtFirstMatch(t *testing.T) {
 
 	require.NoError(t, authorize([]int64{1, 0}, check))
 	require.ErrorIs(t, authorize([]int64{0, 1}, check), datalog.ErrExprDivByZero)
+	require.ErrorContains(t, authorize([]int64{1, 0}, func(a Authorizer) { a.AddCheck(Check{Kind: CheckKindReject, Queries: query}) }), "reject if")
 	require.ErrorContains(t, authorize([]int64{5, 0}, func(a Authorizer) { a.AddCheck(Check{Kind: CheckKindAll, Queries: query}) }), "check all")
 	require.NoError(t, authorize([]int64{1, 0}, func(a Authorizer) {
 		a.AddPolicy(Policy{Kind: PolicyKindAllow, Queries: query})
@@ -1062,7 +1064,132 @@ func TestAuthorizeStopsAtFirstMatch(t *testing.T) {
 		Body: []Predicate{{Name: "value", IDs: []Term{Variable("k"), Variable("x")}}},
 	}}
 	require.ErrorContains(t, authorize([]int64{1}, func(a Authorizer) { a.AddCheck(Check{Queries: unbound}) }), "check if")
+	require.NoError(t, authorize([]int64{1}, func(a Authorizer) { a.AddCheck(Check{Kind: CheckKindReject, Queries: unbound}) }))
 	require.NoError(t, authorize([]int64{1}, func(a Authorizer) { a.AddPolicy(Policy{Kind: PolicyKindDeny, Queries: unbound}) }))
+}
+
+// null round-trips through a token, equals only itself under ==, and makes
+// the block v6.
+func TestBiscuitNull(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+
+	builder := NewBuilder(privateRoot)
+	require.NoError(t, builder.AddAuthorityFact(Fact{Predicate{Name: "fact", IDs: []Term{Null{}, Integer(1)}}}))
+	require.NoError(t, builder.AddAuthorityCheck(Check{Queries: []Rule{{
+		Head:        Predicate{Name: "query"},
+		Body:        []Predicate{{Name: "fact", IDs: []Term{Null{}, Variable("v")}}},
+		Expressions: []Expression{{Value{Variable("v")}, Value{Null{}}, BinaryHeterogeneousNotEqual}},
+	}}}))
+	b, err := builder.Build()
+	require.NoError(t, err)
+	require.EqualValues(t, 6, b.authority.version)
+
+	deser, err := Unmarshal(mustSerialize(t, b))
+	require.NoError(t, err)
+	require.Contains(t, deser.String(), "fact(null, 1)")
+	require.Contains(t, deser.String(), "check if fact(null, $v), $v != null")
+
+	ab, err := deser.AuthorizerFrom(RootKey(publicRoot))
+	require.NoError(t, err)
+	ab.AddPolicy(DefaultAllowPolicy)
+	require.NoError(t, ab.Authorize())
+
+	nullOnly, err := NewBuilder(privateRoot).Build()
+	require.NoError(t, err)
+	require.EqualValues(t, 3, nullOnly.authority.version)
+}
+
+// reject if passes when its query has no match; a block with one is v6.
+func TestBiscuitRejectIf(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+
+	builder := NewBuilder(privateRoot)
+	require.NoError(t, builder.AddAuthorityCheck(Check{
+		Kind: CheckKindReject,
+		Queries: []Rule{{
+			Head:        Predicate{Name: "query"},
+			Body:        []Predicate{{Name: "test", IDs: []Term{Variable("t")}}},
+			Expressions: []Expression{{Value{Variable("t")}}},
+		}},
+	}))
+	b, err := builder.Build()
+	require.NoError(t, err)
+	require.EqualValues(t, 6, b.authority.version)
+
+	deser, err := Unmarshal(mustSerialize(t, b))
+	require.NoError(t, err)
+	require.Contains(t, deser.String(), "reject if test($t), $t")
+
+	authorize := func(value bool) error {
+		ab, err := deser.AuthorizerFrom(RootKey(publicRoot))
+		require.NoError(t, err)
+		ab.AddFact(Fact{Predicate: Predicate{Name: "test", IDs: []Term{Bool(value)}}})
+		ab.AddPolicy(DefaultAllowPolicy)
+		return ab.Authorize()
+	}
+	require.NoError(t, authorize(false))
+	require.ErrorContains(t, authorize(true), "reject if")
+}
+
+// `reject if a or b` fails when one of its queries has a match, as the
+// specification says: the queries of the other kinds of check are
+// alternatives, those of `reject if` are not.
+func TestBiscuitRejectIfSeveralQueries(t *testing.T) {
+	publicRoot, privateRoot, _ := ed25519.GenerateKey(rand.Reader)
+	query := func(name string) Rule {
+		return Rule{Head: Predicate{Name: "query"}, Body: []Predicate{{Name: name, IDs: []Term{Integer(1)}}}}
+	}
+	reject := Check{Kind: CheckKindReject, Queries: []Rule{query("revoked"), query("expired")}}
+
+	builder := NewBuilder(privateRoot)
+	require.NoError(t, builder.AddAuthorityCheck(reject))
+	b, err := builder.Build()
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		facts  []string
+		passes bool
+	}{
+		{nil, true},
+		{[]string{"revoked"}, false},
+		{[]string{"expired"}, false},
+		{[]string{"revoked", "expired"}, false},
+	} {
+		// The check of the token, then the same check in the authorizer.
+		for _, inAuthorizer := range []bool{false, true} {
+			token := b
+			if inAuthorizer {
+				token, err = NewBuilder(privateRoot).Build()
+				require.NoError(t, err)
+			}
+			ab, err := token.AuthorizerFrom(RootKey(publicRoot))
+			require.NoError(t, err)
+			if inAuthorizer {
+				ab.AddCheck(reject)
+			}
+			for _, name := range tc.facts {
+				ab.AddFact(Fact{Predicate{Name: name, IDs: []Term{Integer(1)}}})
+			}
+			ab.AddPolicy(DefaultAllowPolicy)
+			err = ab.Authorize()
+			if tc.passes {
+				require.NoError(t, err, "facts %v", tc.facts)
+			} else {
+				require.ErrorContains(t, err, "reject if", "facts %v", tc.facts)
+			}
+		}
+	}
+
+	// A check without queries fails, whatever its kind.
+	empty, err := NewBuilder(privateRoot).Build()
+	require.NoError(t, err)
+	for _, kind := range []CheckKind{CheckKindOne, CheckKindAll, CheckKindReject} {
+		ab, err := empty.AuthorizerFrom(RootKey(publicRoot))
+		require.NoError(t, err)
+		ab.AddCheck(Check{Kind: kind})
+		ab.AddPolicy(DefaultAllowPolicy)
+		require.ErrorContains(t, ab.Authorize(), "failed to verify check", "kind %d", kind)
+	}
 }
 
 // Build does not change the builder, and the token does not share the

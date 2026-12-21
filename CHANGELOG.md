@@ -8,6 +8,7 @@
 - Add Datalog v3.1 `trusting` scopes (`authority`, `previous`, public keys) (Antonio Ojea)
 - Add Datalog v3.1 `check all` (Antonio Ojea)
 - Add the Datalog v3.1 operators `!==`, `&`, `|`, `^`, and negative integer literals (Antonio Ojea)
+- Add Datalog v3.3 `reject if`, `null`, the lenient `==` / `!=`, and `.type()` (Antonio Ojea)
 
 ## Breaking changes
 
@@ -23,6 +24,8 @@
 - `Unmarshal` refuses blocks with overlapping, duplicate, or undefined symbols (`ErrSymbolTableOverlap`, `ErrMissingSymbols`); `ErrDuplicateFact` is deprecated and is no longer returned (Antonio Ojea)
 - Add `AddScope` to `Authorizer` and `BlockBuilder`, add `AddAuthorityScope` to `Builder`, and raise `MaxSchemaVersion` to `4` (`SerializePolicies` now writes version `4`, which `v2.2.3` cannot load) (Antonio Ojea)
 - Update the exported `parser` participle AST structs for the precedence of the Datalog v3.1 operators (Antonio Ojea)
+- Raise `MaxSchemaVersion` to `6` (`SerializePolicies` now writes version `6`) (Antonio Ojea)
+- `parser`: `==` / `!=` parse to Datalog v3.3 lenient equality (`HeterogeneousEqual` / `HeterogeneousNotEqual`), returning `false` / `true` on type mismatch instead of an error; blocks built from source using them now declare version `6` and signature payload v1 (Antonio Ojea)
 
 # `v2.2.3`
 

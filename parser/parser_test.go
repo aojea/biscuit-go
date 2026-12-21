@@ -240,7 +240,7 @@ func getRuleTestCases() []testCase {
 					{
 						biscuit.Value{Term: biscuit.Variable("4")},
 						biscuit.Value{Term: biscuit.Integer(4)},
-						biscuit.BinaryEqual,
+						biscuit.BinaryHeterogeneousEqual,
 					},
 					{
 						biscuit.Value{Term: biscuit.Set{biscuit.Integer(1), biscuit.Integer(2), biscuit.Integer(3)}},
@@ -274,7 +274,7 @@ func getRuleTestCases() []testCase {
 					{
 						biscuit.Value{Term: biscuit.Variable("0")},
 						biscuit.Value{Term: biscuit.String("abc")},
-						biscuit.BinaryEqual,
+						biscuit.BinaryHeterogeneousEqual,
 					},
 					{
 						biscuit.Value{Term: biscuit.Variable("1")},
@@ -360,7 +360,7 @@ func getRuleTestCases() []testCase {
 					{
 						biscuit.Value{Term: biscuit.Variable("0")},
 						biscuit.Value{Term: biscuit.Bytes([]byte{0x41, 0x41, 0x41, 0x41})},
-						biscuit.BinaryEqual,
+						biscuit.BinaryHeterogeneousEqual,
 					},
 				},
 			},
@@ -756,7 +756,7 @@ func TestParseNegationGroups(t *testing.T) {
 		// 1 * !(2 + 3)
 		`1 * !2 + 3`: {value(1), value(2), value(3), biscuit.BinaryAdd, biscuit.UnaryNegate, biscuit.BinaryMul},
 		// (!$a) == $b
-		`f($a, $b), !$a == $b`: {variable("a"), biscuit.UnaryNegate, variable("b"), biscuit.BinaryEqual},
+		`f($a, $b), !$a == $b`: {variable("a"), biscuit.UnaryNegate, variable("b"), biscuit.BinaryHeterogeneousEqual},
 		// (!$a) & $b
 		`f($a, $b), !$a & $b`: {variable("a"), biscuit.UnaryNegate, variable("b"), biscuit.BinaryBitwiseAnd},
 		// !($a.length())
@@ -812,6 +812,7 @@ func TestParserCheckKind(t *testing.T) {
 	for input, kind := range map[string]biscuit.CheckKind{
 		`check if resource("file1")`:     biscuit.CheckKindOne,
 		`check all resource($r), $r > 1`: biscuit.CheckKindAll,
+		`reject if resource("file1")`:    biscuit.CheckKindReject,
 	} {
 		check, err := FromStringCheck(input)
 		require.NoError(t, err)

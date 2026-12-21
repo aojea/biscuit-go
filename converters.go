@@ -139,7 +139,7 @@ func protoBlockToTokenBlock(input *pb.Block, keys publicKeyTable) (*Block, error
 	}
 
 	switch input.GetVersion() {
-	case blockVersion3_0, blockVersion3_1:
+	case blockVersion3_0, blockVersion3_1, blockVersion3_2, blockVersion3_3:
 		facts = make(datalog.FactSet, len(input.Facts))
 		rules = make([]datalog.Rule, len(input.Rules))
 		checks = make([]datalog.Check, len(input.Checks))
@@ -176,7 +176,7 @@ func protoBlockToTokenBlock(input *pb.Block, keys publicKeyTable) (*Block, error
 		return nil, fmt.Errorf("biscuit: failed to convert proto block to token block: unsupported version: %d", input.GetVersion())
 	}
 
-	if required := schemaVersion(scopes, rules, checks); input.GetVersion() < required {
+	if required := schemaVersion(facts, scopes, rules, checks); input.GetVersion() < required {
 		return nil, errBlockVersion(input.GetVersion(), required)
 	}
 
