@@ -189,21 +189,33 @@ type SymbolDebugger struct {
 	*SymbolTable
 }
 
+// Quote writes a string as datalog source: between quotes, with a backslash
+// before a quote and before a backslash. The parser gives the same string
+// back.
+func Quote(s string) string {
+	return `"` + stringEscaper.Replace(s) + `"`
+}
+
+var stringEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 // Term prints a term, resolving strings and variables through the symbol
 // table, including inside sets.
 func (d SymbolDebugger) Term(t Term) string {
 	switch t := t.(type) {
 	case String:
-		return "\"" + d.Str(t) + "\""
+		return Quote(d.Str(t))
 	case Variable:
 		return "$" + d.Var(t)
 	case Set:
+		if len(t) == 0 {
+			return "{,}"
+		}
 		elts := make([]string, len(t))
 		for i, e := range t {
 			elts[i] = d.Term(e)
 		}
 		sort.Strings(elts)
-		return fmt.Sprintf("[%s]", strings.Join(elts, ", "))
+		return fmt.Sprintf("{%s}", strings.Join(elts, ", "))
 	default:
 		return t.String()
 	}

@@ -13,6 +13,7 @@
 - `Authorizer.Reset()` now clears all authorizer facts and derived facts even after a successful `Authorize()` (before, `Authorize()` overwrote the base world so facts persisted across `Reset()`) (Antonio Ojea)
 - `Authorizer.PrintWorld()` uses the Datalog origin layout (`// Facts:` / `// origin: [...]`) across all blocks and keeps rules after `Authorize()` (Antonio Ojea)
 - Expression errors in checks or policies (overflow, division by zero, type mismatch, non-boolean expression) now stop authorization with `ErrExecution` instead of counting as a non-match; an invalid regular expression in `.matches()` now returns `false` instead of an error (Antonio Ojea)
+- `parser`: adopt Datalog v3.3 syntax (`{a, b}` sets, `{,}` empty set, `===` strict equality, string escapes limited to `\"`, `\\`, `\n`, `!` precedence between `+`/`-` and comparisons, `{0}`/`{true}` parsed as sets rather than parameters), remove exported AST types `Value`, `Set`, and `Parameter.Capture`, and escape only `\` and `"` in `String.String()` (Antonio Ojea)
 
 # `v2.2.3`
 

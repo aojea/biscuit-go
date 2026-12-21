@@ -44,17 +44,24 @@ func (v *Variable) Capture(values []string) error {
 
 type Parameter string
 
-func (p *Parameter) Capture(values []string) error {
-	if len(values) != 1 {
-		return errors.New("parser: invalid parameter values")
+// StringLiteral is the value of a string literal: the text between the
+// quotes, with the escapes applied. They are those of biscuit-rust: \" for
+// a quote, \\ for a backslash and \n for a new line. All other characters
+// stand for themselves, and no other escape is valid.
+type StringLiteral string
+
+// Capture reads a String token, which has its quotes. The lexer gives only
+// the strings with valid escapes: a backslash that is before another
+// character is kept as it is.
+func (s *StringLiteral) Capture(values []string) error {
+	if len(values) != 1 || len(values[0]) < 2 {
+		return errors.New("parser: invalid string values")
 	}
-	if !strings.HasPrefix(values[0], "{") ||
-		!strings.HasSuffix(values[0], "}") {
-		return errors.New("parser: invalid parameter capture")
-	}
-	*p = Parameter(strings.Trim(values[0], "{}"))
+	*s = StringLiteral(stringUnescaper.Replace(values[0][1 : len(values[0])-1]))
 	return nil
 }
+
+var stringUnescaper = strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\n`, "\n")
 
 type Bool bool
 
@@ -115,7 +122,8 @@ func (b *Block) ToBiscuit(parameters ParametersMap) (*biscuit.ParsedBlock, error
 	return &biscuit.ParsedBlock{Facts: facts, Rules: rules, Checks: checks}, nil
 }
 
-// toFact converts a predicate that stands alone. A fact cannot have a variable.
+// toFact converts a predicate that stands alone. A fact cannot have a
+// variable.
 func (p *Predicate) toFact(parameters ParametersMap) (biscuit.Fact, error) {
 	pred, err := p.ToBiscuit(parameters)
 	if err != nil {
@@ -223,22 +231,52 @@ type Deny struct {
 	Queries []*CheckQuery `"deny if" @@ ( "or" @@ )*`
 }
 
+// Braces hold a parameter {name}, the empty set {,} or a set {a, b}.
 type Term struct {
-	Parameter *Parameter `@Parameter`
-	Variable  *Variable  `| @Variable`
-	Bytes     *HexString `| @@`
-	String    *string    `| @String`
-	Date      *string    `| @DateTime`
-	Integer   *int64     `| @Int`
-	Bool      *Bool      `| @Bool`
-	Set       []*Term    `| "[" @@ ("," @@)* "]"`
+	Parameter *Parameter     `"{" @Ident "}"`
+	Variable  *Variable      `| @Variable`
+	Bytes     *HexString     `| @@`
+	String    *StringLiteral `| @String`
+	Date      *string        `| @DateTime`
+	Integer   *int64         `| @Int`
+	Bool      *Bool          `| @Bool`
+	Braces    *Braces        `| @@`
 }
 
-type Value struct {
-	Number        *float64    `  @(Float|Int)`
-	Variable      *string     `| @Ident`
-	Parameter     *Parameter  `| @Parameter`
-	Subexpression *Expression `| "(" @@ ")"`
+// Braces is a set. {,} is the empty set.
+type Braces struct {
+	EmptySet bool          `"{" ( @("," "}")`
+	Entries  []*BraceEntry `| @@ ("," @@)* "}" )`
+}
+
+type BraceEntry struct {
+	Key *Term `@@`
+}
+
+func (b *Braces) ToBiscuit(parameters ParametersMap) (biscuit.Term, error) {
+	switch {
+	case b.EmptySet:
+		return biscuit.Set{}, nil
+	}
+
+	set := make(biscuit.Set, 0, len(b.Entries))
+	for _, e := range b.Entries {
+		elt, err := e.Key.ToBiscuit(parameters)
+		if err != nil {
+			return nil, err
+		}
+		switch elt.Type() {
+		case biscuit.TermTypeVariable:
+			return nil, ErrVariableInSet
+		case biscuit.TermTypeSet:
+			return nil, errors.New("parser: a set cannot contain another set")
+		}
+		if len(set) > 0 && elt.Type() != set[0].Type() {
+			return nil, fmt.Errorf("parser: set elements must have the same type (got %d, want %d)", elt.Type(), set[0].Type())
+		}
+		set = append(set, elt)
+	}
+	return set, nil
 }
 
 type Operator int
@@ -268,7 +306,9 @@ const (
 var operatorMap = map[string]Operator{
 	"+": OpAdd,
 	"-": OpSub, "*": OpMul, "/": OpDiv, "&&": OpAnd, "||": OpOr, "<=": OpLessOrEqual, ">=": OpGreaterOrEqual, "<": OpLessThan, ">": OpGreaterThan,
-	"==": OpEqual, "!": OpNegate, "contains": OpContains, "starts_with": OpPrefix, "ends_with": OpSuffix, "matches": OpMatches, "intersection": OpIntersection, "union": OpUnion, "length": OpLength}
+	"==": OpEqual, "!": OpNegate, "contains": OpContains, "starts_with": OpPrefix, "ends_with": OpSuffix, "matches": OpMatches, "intersection": OpIntersection, "union": OpUnion, "length": OpLength,
+	"===": OpEqual,
+}
 
 func (o *Operator) Capture(s []string) error {
 	*o = operatorMap[s[0]]
@@ -301,7 +341,7 @@ type Expr2 struct {
 }
 
 type OpExpr3 struct {
-	Operator Operator `@("<=" | ">=" | "<" | ">" | "==")`
+	Operator Operator `@("<=" | ">=" | "<" | ">" | "===" | "==")`
 	Expr3    *Expr3   `@@`
 }
 
@@ -325,9 +365,12 @@ type OpExpr5 struct {
 	Expr5    *Expr5   `@@`
 }
 
+// Expr5 is the level of `!`. As in biscuit-rust, `!` applies to what comes
+// after it up to the level of `+` and `-`: `!a + b` is `!(a + b)`, and
+// `!a == b` is `(!a) == b`.
 type Expr5 struct {
-	Operator *Operator `@("!")?`
-	Expr6    *Expr6    `@@`
+	Negated *Expr3 `"!" @@`
+	Expr6   *Expr6 `| @@`
 }
 
 type Expr6 struct {
@@ -432,13 +475,14 @@ func (e *Expr5) ToExpr(expr *biscuit.Expression, parameters ParametersMap) {
 }
 
 func (e *Expr5) toExpr(expr *biscuit.Expression, parameters ParametersMap) error {
-	if err := e.Expr6.toExpr(expr, parameters); err != nil {
-		return err
-	}
-	if e.Operator != nil {
+	if e.Negated != nil {
+		if err := e.Negated.toExpr(expr, parameters); err != nil {
+			return err
+		}
 		*expr = append(*expr, biscuit.UnaryNegate)
+		return nil
 	}
-	return nil
+	return e.Expr6.toExpr(expr, parameters)
 }
 
 func (e *Expr6) ToExpr(expr *biscuit.Expression, parameters ParametersMap) {
@@ -604,13 +648,6 @@ func (op *Operator) toExpr(expr *biscuit.Expression) error {
 	return nil
 }
 
-type Set struct {
-	Not    bool        `@"not"? "in"`
-	Bytes  []HexString `("[" ( @@ ("," @@)*)+ "]"`
-	String []string    `| "[" (@String ("," @String)*)+ "]"`
-	Int    []int64     `| "[" (@Int ("," @Int)*)+ "]")`
-}
-
 type HexString string
 
 func (h *HexString) Parse(lex *lexer.PeekingLexer) error {
@@ -671,25 +708,12 @@ func (a *Term) ToBiscuit(parameters ParametersMap) (biscuit.Term, error) {
 		biscuitTerm = biscuit.Bytes(b)
 	case a.Bool != nil:
 		biscuitTerm = biscuit.Bool(*a.Bool)
-	case a.Set != nil:
-		biscuitSet := make(biscuit.Set, 0, len(a.Set))
-		for _, term := range a.Set {
-			setTerm, err := term.ToBiscuit(parameters)
-			if err != nil {
-				return nil, err
-			}
-			switch setTerm.Type() {
-			case biscuit.TermTypeVariable:
-				return nil, ErrVariableInSet
-			case biscuit.TermTypeSet:
-				return nil, errors.New("parser: a set cannot contain another set")
-			}
-			if len(biscuitSet) > 0 && setTerm.Type() != biscuitSet[0].Type() {
-				return nil, fmt.Errorf("parser: set elements must have the same type (got %d, want %d)", setTerm.Type(), biscuitSet[0].Type())
-			}
-			biscuitSet = append(biscuitSet, setTerm)
+	case a.Braces != nil:
+		t, err := a.Braces.ToBiscuit(parameters)
+		if err != nil {
+			return nil, err
 		}
-		biscuitTerm = biscuitSet
+		biscuitTerm = t
 	case a.Parameter != nil:
 		paramName := string(*(a.Parameter))
 		paramValue := parameters[paramName]

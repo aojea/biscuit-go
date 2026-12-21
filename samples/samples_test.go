@@ -195,10 +195,7 @@ type Validation struct {
 
 // unsupported maps a sample that the library cannot check to the feature
 // that the sample needs. CheckSample skips these samples.
-var unsupported = map[string]string{
-	"test013_block_rules.bc": "datalog v3.3 syntax",
-	"test017_expressions.bc": "datalog v3.3 syntax",
-}
+var unsupported = map[string]string{}
 
 // maxBlockVersion returns the highest version of the blocks of a sample.
 func maxBlockVersion(c TestCase) uint32 {

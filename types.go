@@ -558,7 +558,8 @@ func (a String) Type() TermType { return TermTypeString }
 func (a String) convert(symbols *datalog.SymbolTable) datalog.Term {
 	return datalog.String(symbols.Insert(string(a)))
 }
-func (a String) String() string { return fmt.Sprintf("%q", string(a)) }
+
+func (a String) String() string { return datalog.Quote(string(a)) }
 
 type Date time.Time
 
@@ -595,12 +596,15 @@ func (a Set) convert(symbols *datalog.SymbolTable) datalog.Term {
 	return datalogSet
 }
 func (a Set) String() string {
+	if len(a) == 0 {
+		return "{,}"
+	}
 	elts := make([]string, 0, len(a))
 	for _, e := range a {
 		elts = append(elts, e.String())
 	}
 	sort.Strings(elts)
-	return fmt.Sprintf("[%s]", strings.Join(elts, ", "))
+	return fmt.Sprintf("{%s}", strings.Join(elts, ", "))
 }
 
 type PolicyKind byte

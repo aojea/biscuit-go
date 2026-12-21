@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/eclipse-biscuit/biscuit-go/v2"
+	"github.com/eclipse-biscuit/biscuit-go/v2/datalog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,7 +26,7 @@ type testCase struct {
 func getFactTestCases() []testCase {
 	return []testCase{
 		{
-			Input: `right("/a/file1.txt", "read", ["read", "/a/file2.txt"])`,
+			Input: `right("/a/file1.txt", "read", {"read", "/a/file2.txt"})`,
 			Expected: biscuit.Fact{
 				Predicate: biscuit.Predicate{
 					Name: "right",
@@ -103,7 +104,7 @@ func getRuleTestCases() []testCase {
 
 	return []testCase{
 		{
-			Input: `grandparent("a", "c") <- parent("a", "b"), parent("b", "c"), $0 > 42, $1.starts_with("abc")`,
+			Input: `grandparent("a", "c") <- parent($0, "b"), parent("b", $1), $0 > 42, $1.starts_with("abc")`,
 			Expected: biscuit.Rule{
 				Head: biscuit.Predicate{
 					Name: "grandparent",
@@ -116,7 +117,7 @@ func getRuleTestCases() []testCase {
 					{
 						Name: "parent",
 						IDs: []biscuit.Term{
-							biscuit.String("a"),
+							biscuit.Variable("0"),
 							biscuit.String("b"),
 						},
 					},
@@ -124,7 +125,7 @@ func getRuleTestCases() []testCase {
 						Name: "parent",
 						IDs: []biscuit.Term{
 							biscuit.String("b"),
-							biscuit.String("c"),
+							biscuit.Variable("1"),
 						},
 					},
 				},
@@ -172,7 +173,7 @@ func getRuleTestCases() []testCase {
 			},
 		},
 		{
-			Input: fmt.Sprintf(`rule1("a") <- body1("b"), $0 > %s, $0 < %s`, t1.Format(time.RFC3339), t2.Format(time.RFC3339)),
+			Input: fmt.Sprintf(`rule1("a") <- body1($0), $0 > %s, $0 < %s`, t1.Format(time.RFC3339), t2.Format(time.RFC3339)),
 
 			Expected: biscuit.Rule{
 				Head: biscuit.Predicate{
@@ -181,7 +182,7 @@ func getRuleTestCases() []testCase {
 				},
 				Body: []biscuit.Predicate{{
 					Name: "body1",
-					IDs:  []biscuit.Term{biscuit.String("b")},
+					IDs:  []biscuit.Term{biscuit.Variable("0")},
 				}},
 				Expressions: []biscuit.Expression{
 					{
@@ -198,11 +199,11 @@ func getRuleTestCases() []testCase {
 			},
 		},
 		{
-			Input:         fmt.Sprintf(`rule1("a") <- body1("b"), $0 > %s`, t1.Format(time.RFC1123)),
+			Input:         fmt.Sprintf(`rule1("a") <- body1($0), $0 > %s`, t1.Format(time.RFC1123)),
 			ExpectFailure: true,
 		},
 		{
-			Input: `rule1("a") <- body1("b"), $0 > 0, $1 < 1, $2 >= 2, $3 <= 3, $4 == 4, [1, 2, 3].contains($5), ![4,5,6].contains($6)`,
+			Input: `rule1("a") <- body1($0, $1, $2, $3, $4, $5, $6), $0 > 0, $1 < 1, $2 >= 2, $3 <= 3, $4 == 4, {1, 2, 3}.contains($5), !{4,5,6}.contains($6)`,
 			Expected: biscuit.Rule{
 				Head: biscuit.Predicate{
 					Name: "rule1",
@@ -210,7 +211,10 @@ func getRuleTestCases() []testCase {
 				},
 				Body: []biscuit.Predicate{{
 					Name: "body1",
-					IDs:  []biscuit.Term{biscuit.String("b")},
+					IDs: []biscuit.Term{
+						biscuit.Variable("0"), biscuit.Variable("1"), biscuit.Variable("2"), biscuit.Variable("3"),
+						biscuit.Variable("4"), biscuit.Variable("5"), biscuit.Variable("6"),
+					},
 				}},
 				Expressions: []biscuit.Expression{
 					{
@@ -253,7 +257,7 @@ func getRuleTestCases() []testCase {
 			},
 		},
 		{
-			Input: `rule1("a") <- body1("b"), $0 == "abc", $1.starts_with("def"), $2.ends_with("ghi"), $3.matches("file[0-9]+.txt"), ["a","b"].contains($4), !["c", "d"].contains($5)`,
+			Input: `rule1("a") <- body1($0, $1, $2, $3, $4, $5), $0 == "abc", $1.starts_with("def"), $2.ends_with("ghi"), $3.matches("file[0-9]+.txt"), {"a","b"}.contains($4), !{"c", "d"}.contains($5)`,
 			Expected: biscuit.Rule{
 				Head: biscuit.Predicate{
 					Name: "rule1",
@@ -261,7 +265,10 @@ func getRuleTestCases() []testCase {
 				},
 				Body: []biscuit.Predicate{{
 					Name: "body1",
-					IDs:  []biscuit.Term{biscuit.String("b")},
+					IDs: []biscuit.Term{
+						biscuit.Variable("0"), biscuit.Variable("1"), biscuit.Variable("2"),
+						biscuit.Variable("3"), biscuit.Variable("4"), biscuit.Variable("5"),
+					},
 				}},
 				Expressions: []biscuit.Expression{
 					{
@@ -299,7 +306,7 @@ func getRuleTestCases() []testCase {
 			},
 		},
 		{
-			Input: `rule1("a") <- body1("b"), ["a", "b"].contains($0), !["c", "d"].contains($1)`,
+			Input: `rule1("a") <- body1($0, $1), {"a", "b"}.contains($0), !{"c", "d"}.contains($1)`,
 			Expected: biscuit.Rule{
 				Head: biscuit.Predicate{
 					Name: "rule1",
@@ -307,7 +314,7 @@ func getRuleTestCases() []testCase {
 				},
 				Body: []biscuit.Predicate{{
 					Name: "body1",
-					IDs:  []biscuit.Term{biscuit.String("b")},
+					IDs:  []biscuit.Term{biscuit.Variable("0"), biscuit.Variable("1")},
 				}},
 				Expressions: []biscuit.Expression{
 					{
@@ -339,7 +346,7 @@ func getRuleTestCases() []testCase {
 			},
 		},
 		{
-			Input: `rule1("a") <- body1(hex:41414141), $0 == hex:41414141`,
+			Input: `rule1("a") <- body1($0), $0 == hex:41414141`,
 			Expected: biscuit.Rule{
 				Head: biscuit.Predicate{
 					Name: "rule1",
@@ -347,7 +354,7 @@ func getRuleTestCases() []testCase {
 				},
 				Body: []biscuit.Predicate{{
 					Name: "body1",
-					IDs:  []biscuit.Term{biscuit.Bytes([]byte{0x41, 0x41, 0x41, 0x41})},
+					IDs:  []biscuit.Term{biscuit.Variable("0")},
 				}},
 				Expressions: []biscuit.Expression{
 					{
@@ -359,7 +366,7 @@ func getRuleTestCases() []testCase {
 			},
 		},
 		{
-			Input: `rule1("a") <- body1($0, $1), ["abc", "def"].contains($0), ! [41, 42].contains($1)`,
+			Input: `rule1("a") <- body1($0, $1), {"abc", "def"}.contains($0), ! {41, 42}.contains($1)`,
 			Expected: biscuit.Rule{
 				Head: biscuit.Predicate{
 					Name: "rule1",
@@ -485,7 +492,7 @@ func getRuleTestCases() []testCase {
 func getCheckTestCases() []testCase {
 	return []testCase{
 		{
-			Input: `check if parent("a", "b"), parent("b", "c"), [1,2,3].contains($0) or right("read", "/a/file1.txt")`,
+			Input: `check if parent("a", "b"), parent("b", "c"), {1,2,3}.contains($0) or right("read", "/a/file1.txt")`,
 			Expected: biscuit.Check{
 				Queries: []biscuit.Rule{
 					{
@@ -579,6 +586,167 @@ func TestParseRule(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A string has the escapes of biscuit-rust: \" \\ and \n. All other
+// characters stand for themselves, a new line also, and no other escape is
+// valid.
+func TestParseStringEscapes(t *testing.T) {
+	p := New()
+	for input, want := range map[string]string{
+		`""`:               ``,
+		`"abc"`:            `abc`,
+		`"a\"b"`:           `a"b`,
+		`"é\""`:            `é"`,
+		`"a\\b"`:           `a\b`,
+		`"a\\"`:            `a\`,
+		`"\\\""`:           `\"`,
+		`"a\nb"`:           "a\nb",
+		"\"a\nb\tc\"":      "a\nb\tc",
+		`"http://x//y"`:    `http://x//y`,
+		`"^\\d+\\.\\w+$"`:  `^\d+\.\w+$`,
+		`"a;b) <- c // d"`: `a;b) <- c // d`,
+	} {
+		fact, err := p.Fact(`f(`+input+`)`, nil)
+		require.NoError(t, err, input)
+		require.Equal(t, []biscuit.Term{biscuit.String(want)}, fact.IDs, input)
+	}
+
+	// Two strings, and not one that has a quote in the middle.
+	fact, err := p.Fact(`f("a\"", "b")`, nil)
+	require.NoError(t, err)
+	require.Equal(t, []biscuit.Term{biscuit.String(`a"`), biscuit.String("b")}, fact.IDs)
+
+	// The error names the escape at each place where a string can be.
+	for _, input := range []string{`"a\tb"`, `"\w+"`, `"\u00e9"`, `"\x41"`, `"\r"`, `"\0"`, `"\'"`} {
+		_, err := p.Fact(`f(`+input+`)`, nil)
+		require.ErrorContains(t, err, "invalid escape in the string "+input, input)
+		_, err = p.Check(`check if f($s), $s.matches(`+input+`)`, nil)
+		require.ErrorContains(t, err, "invalid escape in the string "+input, input)
+		_, err = p.Block(`f(1); g({`+input+`});`, nil)
+		require.ErrorContains(t, err, "invalid escape in the string "+input, input)
+	}
+	for _, input := range []string{"\"a\\\nb\"", `"abc\"`, `"abc`} {
+		_, err := p.Fact(`f(`+input+`)`, nil)
+		require.Error(t, err, input)
+	}
+}
+
+// The printers write a string as source: the parser gives the same string
+// back, also when it has a quote or a backslash.
+func TestPrintedStringParses(t *testing.T) {
+	p := New()
+	for _, s := range []string{`abc`, `a"b`, `a\b`, `\`, `"`, `\"`, `\n`, "a\nb", `^\d+\.\w+$`, `é"`, `a", "b`, `hex:00`} {
+		fact := biscuit.Fact{Predicate: biscuit.Predicate{Name: "f", IDs: []biscuit.Term{biscuit.String(s)}}}
+
+		parsed, err := p.Fact(fact.String(), nil)
+		require.NoError(t, err, s)
+		require.Equal(t, fact, parsed, s)
+
+		syms := &datalog.SymbolTable{}
+		printed := datalog.SymbolDebugger{SymbolTable: syms}.Term(syms.Insert(s))
+		parsed, err = p.Fact("f("+printed+")", nil)
+		require.NoError(t, err, s)
+		require.Equal(t, fact, parsed, s)
+	}
+}
+
+// The content of a string is not syntax. A string that reads as a token of
+// the language stays a string: "hex:00" is not bytes and {","} is not the
+// empty set. A string cannot stand for a separator, an operator or a name.
+func TestParseStringIsNotSyntax(t *testing.T) {
+	p := New()
+	for _, s := range []string{
+		`hex:00`, `hex:zz`, `,`, `}`, `{`, `[`, `null`, `true`, `-`, `!`, `(`, `)`, `;`, `:`, `or`,
+		`trusting`, `check if`, `==`, `<-`, `$x`, `// c`, `1`, `2020-01-01T00:00:00Z`, `ed25519/00`,
+	} {
+		str := biscuit.String(s)
+
+		fact, err := p.Fact(`f("`+s+`")`, nil)
+		require.NoError(t, err, s)
+		require.Equal(t, []biscuit.Term{str}, fact.IDs, s)
+
+		fact, err = p.Fact(`f({"`+s+`"})`, nil)
+		require.NoError(t, err, s)
+		require.Equal(t, []biscuit.Term{biscuit.Set{str}}, fact.IDs, s)
+
+		check, err := p.Check(`check if "`+s+`" == "`+s+`"`, nil)
+		require.NoError(t, err, s)
+		expression := check.Queries[0].Expressions[0]
+		require.Len(t, expression, 3, s)
+		require.Equal(t, biscuit.Value{Term: str}, expression[0], s)
+		require.Equal(t, biscuit.Value{Term: str}, expression[1], s)
+	}
+
+	for _, input := range []string{
+		`check if f("a" "," "b")`,
+		`check if 1 "==" 1`,
+		`check if f(1) "or" g(1)`,
+		`check if "a"."length"() == 1`,
+		`check if f("(" 1 ")")`,
+		`check if "!" true`,
+	} {
+		_, err := p.Check(input, nil)
+		require.Error(t, err, input)
+	}
+}
+
+// A fact in the source of a block or of an authorizer cannot have a
+// variable, as a fact parsed on its own.
+func TestParseBlockFactWithVariable(t *testing.T) {
+	p := New()
+	_, err := p.Block(`right("file1", "read"); right($file, "read");`, nil)
+	require.ErrorIs(t, err, ErrVariableInFact)
+	_, err = p.Authorizer(`resource($file); allow if true;`, nil)
+	require.ErrorIs(t, err, ErrVariableInFact)
+
+	_, err = p.Block(`right("file1", "read"); right($file, "read") <- resource($file);`, nil)
+	require.NoError(t, err)
+}
+
+// `!` applies to what comes after it up to the level of `+` and `-`, as in
+// biscuit-rust: the same source gives the same operations.
+func TestParseNegationGroups(t *testing.T) {
+	p := New()
+	value := func(i int64) biscuit.Op { return biscuit.Value{Term: biscuit.Integer(i)} }
+	variable := func(name string) biscuit.Op { return biscuit.Value{Term: biscuit.Variable(name)} }
+	truth := biscuit.Value{Term: biscuit.Bool(true)}
+
+	for source, want := range map[string]biscuit.Expression{
+		// !(1 + 2)
+		`!1 + 2`: {value(1), value(2), biscuit.BinaryAdd, biscuit.UnaryNegate},
+		// !((1 * 2) - 3)
+		`!1 * 2 - 3`: {value(1), value(2), biscuit.BinaryMul, value(3), biscuit.BinarySub, biscuit.UnaryNegate},
+		// 1 * !(2 + 3)
+		`1 * !2 + 3`: {value(1), value(2), value(3), biscuit.BinaryAdd, biscuit.UnaryNegate, biscuit.BinaryMul},
+		// (!$a) == $b
+		`f($a, $b), !$a == $b`: {variable("a"), biscuit.UnaryNegate, variable("b"), biscuit.BinaryEqual},
+		// !($a.length())
+		`f($a), !$a.length()`: {variable("a"), biscuit.UnaryLength, biscuit.UnaryNegate},
+		`!!true`:              {truth, biscuit.UnaryNegate, biscuit.UnaryNegate},
+		// the parentheses are an operation of their own
+		`(!1) + 2`: {value(1), biscuit.UnaryNegate, biscuit.UnaryParens, value(2), biscuit.BinaryAdd},
+	} {
+		check, err := p.Check("check if "+source, nil)
+		require.NoError(t, err, source)
+		expressions := check.Queries[0].Expressions
+		require.Equal(t, want, expressions[len(expressions)-1], source)
+	}
+}
+
+// A source is text. The parser refuses one that is not valid UTF-8: protobuf
+// string fields require valid UTF-8.
+func TestParseRefusesInvalidUTF8(t *testing.T) {
+	p := New()
+	_, err := p.Fact("right(\"a\xff\")", nil)
+	require.ErrorIs(t, err, ErrInvalidUTF8)
+	_, err = p.Block("right(\"a\xff\");", nil)
+	require.ErrorIs(t, err, ErrInvalidUTF8)
+	_, err = p.Authorizer("allow if right(\"a\xff\");", nil)
+	require.ErrorIs(t, err, ErrInvalidUTF8)
+
+	_, err = p.Block("right(\"é√😀\");", nil)
+	require.NoError(t, err)
 }
 
 func TestParserCheck(t *testing.T) {
@@ -678,6 +846,33 @@ func TestFromStringConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
+// A parameter without a value is an error, also when it is inside an
+// expression.
+func TestUnboundParameterInExpression(t *testing.T) {
+	p := New()
+	params := ParametersMap{"bound": biscuit.Integer(1)}
+
+	_, err := p.Check(`check if resource($r), $r == {missing}`, params)
+	require.ErrorContains(t, err, "unbound parameter: missing")
+
+	_, err = p.Rule(`head($r) <- body($r), $r == {missing}`, params)
+	require.ErrorContains(t, err, "unbound parameter: missing")
+
+	_, err = p.Policy(`allow if resource($r), $r == {missing}`, params)
+	require.ErrorContains(t, err, "unbound parameter: missing")
+
+	_, err = p.Block(`f(1); check if resource($r), $r == {missing};`, params)
+	require.ErrorContains(t, err, "unbound parameter: missing")
+
+	_, err = p.Authorizer(`allow if resource($r), $r == {missing};`, params)
+	require.ErrorContains(t, err, "unbound parameter: missing")
+
+	// A parameter with a value is replaced by this value.
+	c, err := p.Check(`check if resource($r), $r == {bound}`, params)
+	require.NoError(t, err)
+	require.Equal(t, biscuit.Value{Term: biscuit.Integer(1)}, c.Queries[0].Expressions[0][1])
+}
+
 func TestExpressionTermErrors(t *testing.T) {
 	p := New()
 
@@ -725,6 +920,9 @@ func TestParseInvalidUTF8(t *testing.T) {
 	}
 }
 
+// The parser calls itself for each level of nesting. A source that is
+// nested too deep is refused before the parser reads it: without the limit
+// it stops the process with a stack overflow, which no caller can recover.
 func TestParseNestingLimit(t *testing.T) {
 	p := New()
 	const deep = 100000
@@ -734,6 +932,7 @@ func TestParseNestingLimit(t *testing.T) {
 		"brackets":    "check if f(" + strings.Repeat("[", deep),
 		"braces":      "check if f(" + strings.Repeat("{", deep),
 		"mixed":       "check if " + strings.Repeat("!(", deep),
+		"sum":         "check if " + strings.Repeat("!1 + ", deep) + "1",
 	} {
 		t.Run("reject/"+name, func(t *testing.T) {
 			if _, err := p.Check(source, nil); !errors.Is(err, ErrNestingTooDeep) {
@@ -750,6 +949,7 @@ func TestParseNestingLimit(t *testing.T) {
 
 	for name, source := range map[string]string{
 		"parentheses":    "check if " + strings.Repeat("(", 200) + "true" + strings.Repeat(")", 200) + ";",
+		"negations":      "check if " + strings.Repeat("!", 200) + "true;",
 		"string":         `f("` + strings.Repeat("(!", deep) + `");`,
 		"comment":        "// " + strings.Repeat("(!", deep) + "\nf(1);",
 		"statements":     strings.Repeat("check if !false;\n", 1000),
@@ -777,14 +977,15 @@ func TestParserRejectsMalformedConstructs(t *testing.T) {
 
 	t.Run("invalid sets", func(t *testing.T) {
 		for _, src := range []string{
-			`a([[1]])`,
-			`a([1, "x"])`,
+			`a({{1}})`,
+			`a({{,}})`,
+			`a({1, "x"})`,
 		} {
 			if _, err := p.Fact(src, nil); err == nil {
 				t.Fatalf("Fact(%q): expected error, got nil", src)
 			}
 		}
-		if _, err := p.Fact(`a([{s}])`, ParametersMap{"s": biscuit.Set{biscuit.Integer(1)}}); err == nil {
+		if _, err := p.Fact(`a({{s}})`, ParametersMap{"s": biscuit.Set{biscuit.Integer(1)}}); err == nil {
 			t.Fatal("Fact with nested set parameter: expected error, got nil")
 		}
 	})
@@ -796,8 +997,9 @@ func TestParserRejectsMalformedConstructs(t *testing.T) {
 			`check if "a".starts_with()`,
 			`check if "a".ends_with()`,
 			`check if "a".matches()`,
-			`check if ["a"].union()`,
-			`check if ["a"].intersection()`,
+			`check if {"a"}.union()`,
+			`check if {"a"}.intersection()`,
+			`check if "a".type(1)`,
 		} {
 			if _, err := p.Check(src, nil); err == nil {
 				t.Fatalf("Check(%q): expected error, got nil", src)

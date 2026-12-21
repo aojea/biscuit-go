@@ -9,11 +9,11 @@ Represents a Datalog type, can be one of: parameter, variable, integer, string, 
 - parameter is delimited by curly brackets: `{param}`. Those are replaced by actual values before evaluation.
 - variable is prefixed with a `$` sign followed by a string or an unsigned 32bit base-10 integer,  e.g. `$0` or `$variable1`
 - integer is any base-10 int64
-- string is any utf8 character sequence, between double quotes, e.g. `"/path/to/file.txt"`
+- string is any utf8 character sequence, between double quotes, e.g. `"/path/to/file.txt"`. In a string, `\"` is a quote, `\\` is a backslash and `\n` is a new line; no other escape is valid, and all other characters stand for themselves
 - date is RFC3339 encoded, e.g. `2006-01-02T15:04:05Z`
 - bytes is an hexadecimal encoded string, prefixed with a `hex:` sequence
 - boolean is either `true` or `false`
-- set is a sequence of any of the above types, except variable, between brackets, e.g. `["file1", "file2"]` (sets cannot be nested)
+- set is a sequence of any of the above types, except variable, between braces, e.g. `{"file1", "file2"}`; the empty set is `{,}` (sets cannot be nested)
 
 ## Predicate
 
@@ -31,7 +31,9 @@ Constraints allows performing checks on a variable, below is the list of availab
 
 ### Integer
 
-- Equal: `$i == 1`
+Integer literals are signed 64-bit; an operation that overflows is an execution error.
+
+- Equal: `$i === 1`
 - Greater than: `$i > 1`
 - Greater than or equal: `$i >= 1`
 - Less than: `$i < 1`
@@ -43,7 +45,8 @@ Constraints allows performing checks on a variable, below is the list of availab
 - Equal: `$s == "abc"`
 - Starts with: `$s.starts_with("abc")`
 - Ends with: `$s.ends_with("abc")`
-- Regular expression: `$s.matches("^abc\s+def$") `
+- Regular expression: `$s.matches("^abc\\s+def$")`. The syntax is that of the Go `regexp` package. A
+  string that is not a valid regular expression matches nothing.
 - Contains: `$s.contains("abc")`
 - Length: `$s.length()`
 
@@ -62,11 +65,11 @@ Constraints allows performing checks on a variable, below is the list of availab
 
 ### Set
 
-- Equal: `$set == ["a", "b"]`
+- Equal: `$set === {"a", "b"}`
 - Contains (element membership): `$set.contains("a")`
-- Contains (set inclusion): `$set.contains([a])`
-- Union: `$set.union(["a"])`
-- Intersection: `$set.intersection(["a"])`
+- Contains (set inclusion): `$set.contains({"a"})`
+- Union: `$set.union({"a"})`
+- Intersection: `$set.intersection({"a"})`
 - Length: `$set.length()`
 
 ### Operators precedence
@@ -76,12 +79,18 @@ The operators have the following precedence (highest to lowest):
 
 | Operators                   | Associativity    |
 |-----------------------------|------------------|
-| `!` (prefix)                | not associative  |
 | `*`, `/`                    | left-associative |
 | `+`, `-`                    | left-associative |
-| `>`, `>=`, `<`, `<=`, `==`  | not associative  |
+| `!` (prefix)                | prefix           |
+| `>`, `>=`, `<`, `<=`, `===`, `==` | not associative |
 | `&&`                        | left-associative |
 | `||`                        | left-associative |
+
+`!` applies to what comes after it up to the level of `+` and `-`: `!$a + $b` is `!($a + $b)`, and
+`!$a == $b` is `(!$a) == $b`.
+
+`===` is the strict comparison: comparing values of different types is an error.
+`==` is another way to write it.
 
 Parentheses can be used to force precedence (or to make it explicit).
 
@@ -101,7 +110,10 @@ e.g. `right($file, "read") <- resource($file), owner($user, $file), $user == "us
 
 # Check
 
-A check starts with `check if`, followed by one or more rule bodies, separated with ` or `.
+A check starts with `check if`, followed by one or more rule bodies,
+separated with ` or `.
+
+`check if` passes when one of the bodies has at least one match.
 
 A check and a policy stop at their first match:
 the facts after it are not read. The order in which the facts are read is not
