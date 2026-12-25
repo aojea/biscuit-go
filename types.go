@@ -123,11 +123,15 @@ func exprMinVersion(e datalog.Expression) uint32 {
 			if op.UnaryOpFunc.Type() == datalog.UnaryTypeOf {
 				ver = max(ver, 6)
 			}
+		case datalog.Closure:
+			ver = max(ver, 6)
+			ver = max(ver, exprMinVersion(op.Ops))
 		case datalog.BinaryOp:
 			switch op.BinaryOpFunc.Type() {
 			case datalog.BinaryNotEqual, datalog.BinaryBitwiseAnd, datalog.BinaryBitwiseOr, datalog.BinaryBitwiseXor:
 				ver = max(ver, 4)
-			case datalog.BinaryHeterogeneousEqual, datalog.BinaryHeterogeneousNotEqual:
+			case datalog.BinaryHeterogeneousEqual, datalog.BinaryHeterogeneousNotEqual,
+				datalog.BinaryLazyAnd, datalog.BinaryLazyOr, datalog.BinaryAll, datalog.BinaryAny, datalog.BinaryTryOr:
 				ver = max(ver, 6)
 			}
 		}
@@ -400,6 +404,12 @@ func fromDatalogExpression(symbols *datalog.SymbolTable, dlExpr datalog.Expressi
 				return nil, fmt.Errorf("failed to convert datalog binary expression: %w", err)
 			}
 			expr[i] = b
+		case datalog.OpTypeClosure:
+			c, err := fromDatalogClosureOp(symbols, dlOP.(datalog.Closure))
+			if err != nil {
+				return nil, fmt.Errorf("failed to convert datalog closure expression: %w", err)
+			}
+			expr[i] = c
 		default:
 			return nil, fmt.Errorf("unsupported datalog expression type: %v", dlOP.Type())
 		}
@@ -418,7 +428,38 @@ const (
 	OpTypeValue OpType = iota
 	OpTypeUnary
 	OpTypeBinary
+	OpTypeClosure
 )
+
+type Closure struct {
+	Params []Variable
+	Body   Expression
+}
+
+func (Closure) Type() OpType { return OpTypeClosure }
+
+func (c Closure) convert(symbols *datalog.SymbolTable) datalog.Op {
+	params := make([]datalog.Variable, len(c.Params))
+	for i, p := range c.Params {
+		params[i] = datalog.Variable(symbols.Insert(string(p)))
+	}
+	return datalog.Closure{
+		Params: params,
+		Ops:    c.Body.convert(symbols),
+	}
+}
+
+func fromDatalogClosureOp(symbols *datalog.SymbolTable, dlClosure datalog.Closure) (Op, error) {
+	params := make([]Variable, len(dlClosure.Params))
+	for i, p := range dlClosure.Params {
+		params[i] = Variable(symbols.Var(p))
+	}
+	body, err := fromDatalogExpression(symbols, dlClosure.Ops)
+	if err != nil {
+		return nil, err
+	}
+	return Closure{Params: params, Body: body}, nil
+}
 
 type Value struct {
 	Term Term
@@ -512,6 +553,11 @@ const (
 	BinaryBitwiseXor
 	BinaryHeterogeneousEqual
 	BinaryHeterogeneousNotEqual
+	BinaryLazyAnd
+	BinaryLazyOr
+	BinaryAll
+	BinaryAny
+	BinaryTryOr
 )
 
 func (BinaryOp) Type() OpType {
@@ -565,6 +611,16 @@ func (op BinaryOp) convert(symbols *datalog.SymbolTable) datalog.Op {
 		return datalog.BinaryOp{BinaryOpFunc: datalog.HeterogeneousEqual{}}
 	case BinaryHeterogeneousNotEqual:
 		return datalog.BinaryOp{BinaryOpFunc: datalog.HeterogeneousNotEqual{}}
+	case BinaryLazyAnd:
+		return datalog.BinaryOp{BinaryOpFunc: datalog.LazyAnd{}}
+	case BinaryLazyOr:
+		return datalog.BinaryOp{BinaryOpFunc: datalog.LazyOr{}}
+	case BinaryAll:
+		return datalog.BinaryOp{BinaryOpFunc: datalog.All{}}
+	case BinaryAny:
+		return datalog.BinaryOp{BinaryOpFunc: datalog.Any{}}
+	case BinaryTryOr:
+		return datalog.BinaryOp{BinaryOpFunc: datalog.TryOr{}}
 	default:
 		panic(fmt.Sprintf("biscuit: cannot convert invalid binary op type: %v", op))
 	}
@@ -618,6 +674,16 @@ func fromDatalogBinaryOp(symbols *datalog.SymbolTable, dbBinary datalog.BinaryOp
 		return BinaryHeterogeneousEqual, nil
 	case datalog.BinaryHeterogeneousNotEqual:
 		return BinaryHeterogeneousNotEqual, nil
+	case datalog.BinaryLazyAnd:
+		return BinaryLazyAnd, nil
+	case datalog.BinaryLazyOr:
+		return BinaryLazyOr, nil
+	case datalog.BinaryAll:
+		return BinaryAll, nil
+	case datalog.BinaryAny:
+		return BinaryAny, nil
+	case datalog.BinaryTryOr:
+		return BinaryTryOr, nil
 	default:
 		return BinaryUndefined, fmt.Errorf("unsupported datalog binary op: %v", dbBinary.BinaryOpFunc.Type())
 	}
