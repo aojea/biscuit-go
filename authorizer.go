@@ -18,7 +18,20 @@ var (
 	ErrMissingSymbols   = errors.New("biscuit: missing symbols")
 	ErrPolicyDenied     = errors.New("biscuit: denied by policy")
 	ErrNoMatchingPolicy = errors.New("biscuit: denied by no matching policies")
+	ErrExecution        = errors.New("biscuit: expression execution error")
 )
+
+func wrapRunErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, datalog.ErrWorldRunLimitTimeout) ||
+		errors.Is(err, datalog.ErrWorldRunLimitMaxFacts) ||
+		errors.Is(err, datalog.ErrWorldRunLimitMaxIterations) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrExecution, err)
+}
 
 type Authorizer interface {
 	AddAuthorizer(a ParsedAuthorizer)
@@ -215,7 +228,7 @@ func (v *authorizer) Authorize() error {
 	}
 
 	if err := v.world.Run(v.symbols); err != nil {
-		return err
+		return wrapRunErr(err)
 	}
 	v.dirty = true
 
@@ -226,10 +239,10 @@ func (v *authorizer) Authorize() error {
 	for i, check := range v.checks {
 		c := check.convertWithKeys(v.symbols, v.publicKeys)
 		ok, err := v.world.VerifyCheck(c, authBlockScopes, datalog.AuthorizerBlockID, v.sigRegistry, v.symbols)
-		if errors.Is(err, datalog.ErrWorldRunLimitTimeout) {
-			return err
+		if err != nil {
+			return wrapRunErr(err)
 		}
-		if err != nil || !ok {
+		if !ok {
 			errs = append(errs, fmt.Errorf("failed to verify check #%d: %s", i, debug.CheckWithKeys(c, v.publicKeys)))
 		}
 	}
@@ -246,10 +259,10 @@ func (v *authorizer) Authorize() error {
 			}
 			c := ch.convertWithKeys(v.symbols, v.publicKeys)
 			ok, err := v.world.VerifyCheck(c, authScopes, 0, v.sigRegistry, v.symbols)
-			if errors.Is(err, datalog.ErrWorldRunLimitTimeout) {
-				return err
+			if err != nil {
+				return wrapRunErr(err)
 			}
-			if err != nil || !ok {
+			if !ok {
 				errs = append(errs, fmt.Errorf("failed to verify block 0 check #%d: %s", i, debug.CheckWithKeys(c, v.publicKeys)))
 			}
 		}
@@ -273,10 +286,10 @@ func (v *authorizer) Authorize() error {
 				}
 				c := ch.convertWithKeys(v.symbols, v.publicKeys)
 				ok, err := v.world.VerifyCheck(c, blockScopes, blockID, v.sigRegistry, v.symbols)
-				if errors.Is(err, datalog.ErrWorldRunLimitTimeout) {
-					return err
+				if err != nil {
+					return wrapRunErr(err)
 				}
-				if err != nil || !ok {
+				if !ok {
 					errs = append(errs, fmt.Errorf("failed to verify block #%d check #%d: %s", i+1, j, debug.CheckWithKeys(c, v.publicKeys)))
 				}
 			}
@@ -293,10 +306,10 @@ func (v *authorizer) Authorize() error {
 			dlQuery := query.convertWithKeys(v.symbols, v.publicKeys)
 			trusted := datalog.NewTrustedOriginFromScopes(authBlockScopes, dlQuery.Scopes, datalog.AuthorizerBlockID, v.sigRegistry)
 			matched, err := v.world.QueryMatch(dlQuery, trusted, v.symbols)
-			if errors.Is(err, datalog.ErrWorldRunLimitTimeout) {
-				return err
+			if err != nil {
+				return wrapRunErr(err)
 			}
-			if err == nil && matched {
+			if matched {
 				switch policy.Kind {
 				case PolicyKindAllow:
 					policyResult = nil
@@ -329,7 +342,7 @@ func (v *authorizer) Query(rule Rule) (FactSet, error) {
 		return nil, err
 	}
 	if err := v.world.Run(v.symbols); err != nil {
-		return nil, err
+		return nil, wrapRunErr(err)
 	}
 	v.dirty = true
 
@@ -339,7 +352,7 @@ func (v *authorizer) Query(rule Rule) (FactSet, error) {
 
 	facts, err := v.world.QueryRuleWithOrigin(dlRule, trusted, v.symbols)
 	if err != nil {
-		return nil, err
+		return nil, wrapRunErr(err)
 	}
 
 	result := make([]Fact, 0, len(*facts))
