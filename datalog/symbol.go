@@ -218,6 +218,11 @@ func (d SymbolDebugger) Predicate(p Predicate) string {
 }
 
 func (d SymbolDebugger) Rule(r Rule) string {
+	return d.RuleWithKeys(r, nil)
+}
+
+// RuleWithKeys prints r resolving ScopePublicKey entries through publicKeys.
+func (d SymbolDebugger) RuleWithKeys(r Rule, publicKeys *PublicKeyTable) string {
 	head := d.Predicate(r.Head)
 	preds := make([]string, len(r.Body))
 	for i, p := range r.Body {
@@ -233,10 +238,14 @@ func (d SymbolDebugger) Rule(r Rule) string {
 		expressionsStart = ", "
 	}
 
-	return fmt.Sprintf("%s <- %s%s%s", head, strings.Join(preds, ", "), expressionsStart, strings.Join(expressions, ", "))
+	return fmt.Sprintf("%s <- %s%s%s%s", head, strings.Join(preds, ", "), expressionsStart, strings.Join(expressions, ", "), ScopesString(r.Scopes, publicKeys))
 }
 
 func (d SymbolDebugger) CheckQuery(r Rule) string {
+	return d.CheckQueryWithKeys(r, nil)
+}
+
+func (d SymbolDebugger) CheckQueryWithKeys(r Rule, publicKeys *PublicKeyTable) string {
 	preds := make([]string, len(r.Body))
 	for i, p := range r.Body {
 		preds[i] = d.Predicate(p)
@@ -251,7 +260,7 @@ func (d SymbolDebugger) CheckQuery(r Rule) string {
 		expressionsStart = ", "
 	}
 
-	return fmt.Sprintf("%s%s%s", strings.Join(preds, ", "), expressionsStart, strings.Join(expressions, ", "))
+	return fmt.Sprintf("%s%s%s%s", strings.Join(preds, ", "), expressionsStart, strings.Join(expressions, ", "), ScopesString(r.Scopes, publicKeys))
 }
 
 func (d SymbolDebugger) Expression(e Expression) string {
@@ -259,21 +268,34 @@ func (d SymbolDebugger) Expression(e Expression) string {
 }
 
 func (d SymbolDebugger) Check(c Check) string {
+	return d.CheckWithKeys(c, nil)
+}
+
+// CheckWithKeys prints c resolving ScopePublicKey entries through publicKeys.
+func (d SymbolDebugger) CheckWithKeys(c Check, publicKeys *PublicKeyTable) string {
 	queries := make([]string, len(c.Queries))
 	for i, q := range c.Queries {
-		queries[i] = d.CheckQuery(q)
+		queries[i] = d.CheckQueryWithKeys(q, publicKeys)
 	}
-	return fmt.Sprintf("check if %s", strings.Join(queries, " or "))
+	keyword := "check if"
+	switch c.Kind {
+	case CheckKindAll:
+		keyword = "check all"
+	case CheckKindReject:
+		keyword = "reject if"
+	}
+	return fmt.Sprintf("%s %s", keyword, strings.Join(queries, " or "))
 }
 
 func (d SymbolDebugger) World(w *World) string {
-	facts := make([]string, len(*w.facts))
-	for i, f := range *w.facts {
+	allFacts := w.Facts()
+	facts := make([]string, len(*allFacts))
+	for i, f := range *allFacts {
 		facts[i] = d.Predicate(f.Predicate)
 	}
 	rules := make([]string, len(w.rules))
-	for i, r := range w.rules {
-		rules[i] = d.Rule(r)
+	for i, sr := range w.rules {
+		rules[i] = d.Rule(sr.rule)
 	}
 
 	sort.Strings(facts)
