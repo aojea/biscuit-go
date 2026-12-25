@@ -255,7 +255,7 @@ func (r Rule) apply(facts *FactSet, newFacts *FactSet, syms *SymbolTable, budget
 	for i, f := range *facts {
 		allFacts[i] = factWithOrigin{fact: f, origin: origin}
 	}
-	ev := newEvaluator(r.Body, r.Expressions, allFacts, syms, budget)
+	ev := newEvaluator(r.Body, r.Expressions, allFacts, syms, nil, budget)
 	derived, err := ev.getNewFacts(r, 0)
 	if err != nil {
 		return err
@@ -406,6 +406,7 @@ func WithMaxDuration(maxDuration time.Duration) WorldOption {
 type World struct {
 	originFacts []OriginFacts
 	rules       []scopedRule
+	externs     ExternFuncs
 
 	runLimits runLimits
 	// clock is read by the run limits; nil means time.Now and tests inject a fake one
@@ -550,7 +551,7 @@ func (w *World) Run(syms *SymbolTable) error {
 				return ErrWorldRunLimitTimeout
 			}
 			visible := w.visibleFacts(sr.trusted)
-			ev := newEvaluator(sr.rule.Body, sr.rule.Expressions, visible, syms, budget)
+			ev := newEvaluator(sr.rule.Body, sr.rule.Expressions, visible, syms, w.externs, budget)
 			derived, err := ev.getNewFacts(sr.rule, sr.blockID)
 			if err != nil {
 				return err
@@ -639,7 +640,7 @@ func (w *World) QueryRuleWithOrigin(rule Rule, trusted TrustedOrigin, syms *Symb
 
 func (w *World) evalQueryRule(rule Rule, facts []factWithOrigin, syms *SymbolTable) (*FactSet, error) {
 	budget := w.queryBudget()
-	ev := newEvaluator(rule.Body, rule.Expressions, facts, syms, budget)
+	ev := newEvaluator(rule.Body, rule.Expressions, facts, syms, w.externs, budget)
 	derived, err := ev.getNewFacts(rule, AuthorizerBlockID)
 	if err != nil {
 		return nil, err
@@ -657,7 +658,7 @@ func (w *World) evalQueryRule(rule Rule, facts []factWithOrigin, syms *SymbolTab
 // QueryMatch reports whether rule has at least one matching binding whose
 // expressions all evaluate to true, stopping at the first match.
 func (w *World) QueryMatch(rule Rule, trusted TrustedOrigin, syms *SymbolTable) (bool, error) {
-	ev := newEvaluator(rule.Body, rule.Expressions, w.visibleFacts(trusted), syms, w.queryBudget())
+	ev := newEvaluator(rule.Body, rule.Expressions, w.visibleFacts(trusted), syms, w.externs, w.queryBudget())
 	return ev.verifyAnyMatches()
 }
 
@@ -676,7 +677,7 @@ func (w *World) VerifyCheck(
 	budget := w.queryBudget()
 	for _, q := range check.Queries {
 		trusted := NewTrustedOriginFromScopes(blockScopes, q.Scopes, blockID, signatureRegistry)
-		ev := newEvaluator(q.Body, q.Expressions, w.visibleFacts(trusted), syms, budget)
+		ev := newEvaluator(q.Body, q.Expressions, w.visibleFacts(trusted), syms, w.externs, budget)
 		switch check.Kind {
 		case CheckKindAll:
 			ok, err := ev.verifyAllMatches()
@@ -725,6 +726,7 @@ func (w *World) Clone() *World {
 	return &World{
 		originFacts: originFacts,
 		rules:       slices.Clone(w.rules),
+		externs:     maps.Clone(w.externs),
 		runLimits:   w.runLimits,
 		clock:       w.clock,
 		deadline:    w.deadline,
