@@ -174,6 +174,22 @@ func (b *Block) ToBiscuit(parameters ParametersMap) (*biscuit.ParsedBlock, error
 	return out, nil
 }
 
+func containsVariable(t biscuit.Term) bool {
+	switch v := t.(type) {
+	case biscuit.Variable:
+		return true
+	case biscuit.Set:
+		return slices.ContainsFunc(v, containsVariable)
+	case biscuit.Array:
+		return slices.ContainsFunc(v, containsVariable)
+	case biscuit.Map:
+		return slices.ContainsFunc(v, func(e biscuit.MapEntry) bool {
+			return containsVariable(e.Key) || containsVariable(e.Value)
+		})
+	}
+	return false
+}
+
 // toFact converts a predicate that stands alone. A fact cannot have a variable.
 func (p *Predicate) toFact(parameters ParametersMap) (biscuit.Fact, error) {
 	pred, err := p.ToBiscuit(parameters)
@@ -181,7 +197,7 @@ func (p *Predicate) toFact(parameters ParametersMap) (biscuit.Fact, error) {
 		return biscuit.Fact{}, err
 	}
 	for _, id := range pred.IDs {
-		if id.Type() == biscuit.TermTypeVariable {
+		if containsVariable(id) {
 			return biscuit.Fact{}, ErrVariableInFact
 		}
 	}
@@ -318,21 +334,30 @@ type Deny struct {
 }
 
 type Term struct {
-	Parameter *Parameter     `@@`
-	Variable  *Variable      `| @Variable`
-	Bytes     *HexString     `| @@`
-	String    *StringLiteral `| @String`
-	Date      *string        `| @DateTime`
-	Integer   *IntLiteral    `| @("-"? Int)`
-	Bool      *Bool          `| @Bool`
-	Null      bool           `| @"null"`
-	Set       *SetLiteral    `| @@`
+	Parameter  *Parameter     `@@`
+	Variable   *Variable      `| @Variable`
+	Bytes      *HexString     `| @@`
+	String     *StringLiteral `| @String`
+	Date       *string        `| @DateTime`
+	Integer    *IntLiteral    `| @("-"? Int)`
+	Bool       *Bool          `| @Bool`
+	Null       bool           `| @"null"`
+	Set        *SetLiteral    `| @@`
+	EmptyArray bool           `| @("[" "]")`
+	Array      []*Term        `| "[" @@ ("," @@)* "]"`
 }
 
-// SetLiteral parses `{,}` (empty set) or `{a, b}` (non-empty set).
+// SetLiteral parses `{,}` (empty set), `{}` (empty map), `{a, b}` (set),
+// or `{k: v, ...}` (map).
 type SetLiteral struct {
-	Empty    bool    `"{" ( @("," "}")`
-	Elements []*Term `| @@ ("," @@)* "}" )`
+	Empty    bool          `"{" ( @("," "}")`
+	EmptyMap bool          `| @"}"`
+	Entries  []*BraceEntry `| @@ ("," @@)* "}" )`
+}
+
+type BraceEntry struct {
+	Key   *Term `@@`
+	Value *Term `(":" @@)?`
 }
 
 type Value struct {
@@ -374,6 +399,7 @@ const (
 	OpAll
 	OpAny
 	OpTryOr
+	OpGet
 )
 
 var operatorMap = map[string]Operator{
@@ -381,7 +407,7 @@ var operatorMap = map[string]Operator{
 	"-": OpSub, "*": OpMul, "/": OpDiv, "&&": OpAnd, "||": OpOr, "<=": OpLessOrEqual, ">=": OpGreaterOrEqual, "<": OpLessThan, ">": OpGreaterThan,
 	"==": OpHeterogeneousEqual, "===": OpEqual, "!=": OpHeterogeneousNotEqual, "!==": OpNotEqual, "&": OpBitwiseAnd, "|": OpBitwiseOr, "^": OpBitwiseXor,
 	"contains": OpContains, "starts_with": OpPrefix, "ends_with": OpSuffix, "matches": OpMatches, "intersection": OpIntersection, "union": OpUnion, "length": OpLength, "type": OpTypeOf,
-	"all": OpAll, "any": OpAny, "try_or": OpTryOr}
+	"all": OpAll, "any": OpAny, "try_or": OpTryOr, "get": OpGet}
 
 func (o *Operator) Capture(s []string) error {
 	*o = operatorMap[s[0]]
@@ -480,7 +506,7 @@ type Expr6 struct {
 }
 
 type OpExpr7 struct {
-	Operator Operator   `Dot @("matches" | "starts_with" | "ends_with" | "contains" | "union" | "intersection" | "length" | "type" | "all" | "any" | "try_or")`
+	Operator Operator   `Dot @("matches" | "starts_with" | "ends_with" | "contains" | "union" | "intersection" | "length" | "type" | "all" | "any" | "try_or" | "get")`
 	Arg      *MethodArg `"(" @@? ")"`
 }
 
@@ -838,6 +864,8 @@ func (op *Operator) toExpr(expr *biscuit.Expression) error {
 		biscuit_op = biscuit.BinaryAny
 	case OpTryOr:
 		biscuit_op = biscuit.BinaryTryOr
+	case OpGet:
+		biscuit_op = biscuit.BinaryGet
 	default:
 		return fmt.Errorf("parser: unsupported operator %d", *op)
 	}
@@ -916,19 +944,50 @@ func (a *Term) ToBiscuit(parameters ParametersMap) (biscuit.Term, error) {
 	case a.Null:
 		biscuitTerm = biscuit.Null{}
 	case a.Set != nil:
-		if a.Set.Empty {
+		switch {
+		case a.Set.Empty:
 			biscuitTerm = biscuit.Set{}
-		} else {
-			biscuitSet := make(biscuit.Set, 0, len(a.Set.Elements))
-			for _, term := range a.Set.Elements {
-				setTerm, err := term.ToBiscuit(parameters)
+		case a.Set.EmptyMap:
+			biscuitTerm = biscuit.Map{}
+		case len(a.Set.Entries) == 0:
+			return nil, errors.New("parser: empty braces")
+		case a.Set.Entries[0].Value != nil:
+			m := make(biscuit.Map, 0, len(a.Set.Entries))
+			for _, e := range a.Set.Entries {
+				if e.Value == nil {
+					return nil, errors.New("parser: map entry missing value")
+				}
+				k, err := e.Key.ToBiscuit(parameters)
 				if err != nil {
 					return nil, err
 				}
-				switch setTerm.Type() {
-				case biscuit.TermTypeVariable:
+				if k.Type() != biscuit.TermTypeInteger && k.Type() != biscuit.TermTypeString {
+					return nil, fmt.Errorf("parser: map key must be integer or string, got %d", k.Type())
+				}
+				v, err := e.Value.ToBiscuit(parameters)
+				if err != nil {
+					return nil, err
+				}
+				if containsVariable(v) {
+					return nil, errors.New("parser: a map cannot contain a variable")
+				}
+				m = append(m, biscuit.MapEntry{Key: k, Value: v})
+			}
+			biscuitTerm = m
+		default:
+			biscuitSet := make(biscuit.Set, 0, len(a.Set.Entries))
+			for _, e := range a.Set.Entries {
+				if e.Value != nil {
+					return nil, errors.New("parser: unexpected map entry inside set")
+				}
+				setTerm, err := e.Key.ToBiscuit(parameters)
+				if err != nil {
+					return nil, err
+				}
+				if containsVariable(setTerm) {
 					return nil, ErrVariableInSet
-				case biscuit.TermTypeSet:
+				}
+				if setTerm.Type() == biscuit.TermTypeSet {
 					return nil, errors.New("parser: a set cannot contain another set")
 				}
 				if len(biscuitSet) > 0 && setTerm.Type() != biscuitSet[0].Type() {
@@ -938,6 +997,21 @@ func (a *Term) ToBiscuit(parameters ParametersMap) (biscuit.Term, error) {
 			}
 			biscuitTerm = biscuitSet
 		}
+	case a.EmptyArray:
+		biscuitTerm = biscuit.Array{}
+	case a.Array != nil:
+		arr := make(biscuit.Array, 0, len(a.Array))
+		for _, elem := range a.Array {
+			t, err := elem.ToBiscuit(parameters)
+			if err != nil {
+				return nil, err
+			}
+			if containsVariable(t) {
+				return nil, errors.New("parser: an array cannot contain a variable")
+			}
+			arr = append(arr, t)
+		}
+		biscuitTerm = arr
 	case a.Parameter != nil:
 		paramName := string(*(a.Parameter))
 		paramValue := parameters[paramName]

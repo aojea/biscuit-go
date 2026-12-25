@@ -35,7 +35,10 @@ func TestParameterAndSetSyntax(t *testing.T) {
 		{name: "singleton hex", src: `f({hex:01})`, want: `f({hex:01})`},
 		{name: "set with param", src: `f({{p}})`, want: `f({"ok"})`},
 		{name: "inner whitespace rejected", src: `f({ p })`, wantErr: true},
-		{name: "empty braces rejected", src: `f({})`, wantErr: true},
+		{name: "empty map", src: `f({})`, want: `f({})`},
+		{name: "empty array", src: `f([])`, want: `f([])`},
+		{name: "array", src: `f([1, "a"])`, want: `f([1, "a"])`},
+		{name: "map", src: `f({"a": 1, 2: "b"})`, want: `f({"a": 1, 2: "b"})`},
 	}
 
 	for _, tc := range tests {
@@ -191,5 +194,26 @@ func TestStringEscapesAndNegationPrecedence(t *testing.T) {
 		if c1.Queries[0].Expressions[0][i] != want1[i] {
 			t.Fatalf("op[%d] = %v, want %v", i, c1.Queries[0].Expressions[0][i], want1[i])
 		}
+	}
+}
+
+func TestVariablesRejectedInCollections(t *testing.T) {
+	p := New()
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{name: "variable in array", src: `check if [$x] == [1]`},
+		{name: "nested variable in array", src: `check if [[$x]] == [[1]]`},
+		{name: "variable in map value", src: `check if {"a": $x} == {"a": 1}`},
+		{name: "nested variable in map value", src: `check if {"a": [$x]} == {"a": [1]}`},
+		{name: "variable in rule head array", src: `r([$x]) <- f($x)`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := p.Block(tc.src+";", nil); err == nil {
+				t.Fatalf("Block(%q) succeeded, want error rejecting variable in collection", tc.src)
+			}
+		})
 	}
 }
